@@ -1,0 +1,178 @@
+---
+- name: Build and deploy the standalone family website
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - config.yml
+  vars_prompt:
+    - name: family_password
+      prompt: Family login password (16–128 characters; use the existing one when redeploying)
+      private: true
+      confirm: true
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    family_kubeconfig: "{{ lookup('env', 'KUBECONFIG') | default(lookup('env', 'K8S_AUTH_KUBECONFIG'), true) }}"
+    family_ca: "{{ lookup('env', 'FAMILY_CLUSTER_CA') | default(lookup('ansible.builtin.pipe', (ansible_playbook_python | quote) ~ ' -m certifi'), true) }}"
+    family_oc: "{{ lookup('env', 'OC') | default('oc', true) }}"
+    family_oc_args: ["{{ family_oc }}", --kubeconfig, "{{ family_kubeconfig }}", --certificate-authority, "{{ family_ca }}", --namespace, "{{ family_namespace }}"]
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ family_kubeconfig }}"
+      validate_certs: true
+      ca_cert: "{{ family_ca }}"
+  tasks:
+    - name: Require deliberate real execution and a single explicit kubeconfig
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - not ansible_diff_mode
+          - family_kubeconfig | length > 0
+          - "':' not in family_kubeconfig"
+          - family_namespace is match('^[a-z][a-z0-9-]{0,40}$')
+          - family_namespace not in ['default', 'vault', 'aap26', 'openshift', 'kube-system']
+          - not family_namespace.startswith('openshift-')
+          - not family_namespace.startswith('kube-')
+          - family_hostname is match('^[a-z0-9][a-z0-9.-]+[a-z0-9]$')
+        fail_msg: Export one working KUBECONFIG first. Use a dedicated namespace; do not use --diff or --check for secret-bearing deployment.
+    - name: Verify cluster login before changing anything
+      ansible.builtin.command:
+        argv: "{{ family_oc_args + ['whoami'] }}"
+      changed_when: false
+    - name: Require the chosen persistent StorageClass
+      kubernetes.core.k8s_info:
+        api_version: storage.k8s.io/v1
+        kind: StorageClass
+        name: "{{ family_storage_class }}"
+      register: family_storage
+    - name: Check that the internal image registry is enabled before creating app resources
+      kubernetes.core.k8s_info:
+        api_version: imageregistry.operator.openshift.io/v1
+        kind: Config
+        name: cluster
+      register: family_registry
+    - name: Require a managed internal registry for the in-cluster build
+      ansible.builtin.assert:
+        that:
+          - family_registry.resources | length == 1
+          - family_registry.resources[0].spec.managementState == 'Managed'
+          - >-
+            family_registry.resources[0].status.conditions | default([]) |
+            selectattr('type', 'equalto', 'Removed') | selectattr('status', 'equalto', 'True') | list | length == 0
+        fail_msg: Internal registry is disabled. Read README.md and explicitly run make registry first, or arrange another image registry/build workflow.
+    - ansible.builtin.assert:
+        that: family_storage.resources | length == 1
+        fail_msg: Configure a working storage class in config.yml before deploying.
+    - name: Check that the selected namespace belongs to this project or is absent
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Namespace
+        name: "{{ family_namespace }}"
+      register: family_existing_namespace
+    - ansible.builtin.assert:
+        that: >-
+          family_existing_namespace.resources | length == 0 or
+          family_existing_namespace.resources[0].metadata.get('labels', {}).get('app.kubernetes.io/part-of') == 'family-demo'
+        fail_msg: Refusing to adopt an unrelated namespace. Choose a new dedicated namespace in config.yml.
+    - name: Create the isolated project namespace
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ family_namespace }}"
+            labels:
+              app.kubernetes.io/part-of: family-demo
+    - name: Read existing credentials privately
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        namespace: "{{ family_namespace }}"
+        name: family-auth
+      register: family_existing
+      no_log: true
+    - name: Hash the password or preserve matching credentials without rotation
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/scripts/credentials.py"]
+        stdin: "{{ {'username': family_username, 'password': family_password, 'rotate': family_rotate_credentials | default(false) | bool, 'existing': (family_existing.resources | first | default({})).get('data', {})} | to_json }}"
+      register: family_prepared
+      changed_when: false
+      no_log: true
+    - name: Store only the hash and signing key in the application Secret
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: family-auth
+            namespace: "{{ family_namespace }}"
+          type: Opaque
+          data: "{{ dict((family_prepared.stdout | from_json).keys() | zip((family_prepared.stdout | from_json).values() | map('b64encode'))) }}"
+      no_log: true
+      diff: false
+    - name: Compute the restart marker without exposing credentials
+      ansible.builtin.set_fact:
+        family_credentials_checksum: "{{ family_prepared.stdout | hash('sha256') }}"
+      no_log: true
+    - name: Apply storage, internal service, network policy and build definitions
+      kubernetes.core.k8s:
+        state: present
+        definition: "{{ lookup('ansible.builtin.template', 'openshift/infrastructure.yml.j2') | from_yaml_all | list }}"
+    - name: Build only allowlisted source files using OpenShift (no Docker daemon needed)
+      ansible.builtin.command:
+        argv: "{{ [ansible_playbook_python, playbook_dir ~ '/scripts/build.py'] + family_oc_args }}"
+      changed_when: true
+    - name: Read the exact built image digest
+      kubernetes.core.k8s_info:
+        api_version: image.openshift.io/v1
+        kind: ImageStreamTag
+        namespace: "{{ family_namespace }}"
+        name: family-web:latest
+      register: family_built
+    - ansible.builtin.set_fact:
+        family_image: "{{ family_built.resources[0].image.dockerImageReference }}"
+    - name: Deploy one persistent application instance and its HTTPS route
+      kubernetes.core.k8s:
+        state: present
+        definition: "{{ lookup('ansible.builtin.template', 'openshift/workload.yml.j2') | from_yaml_all | list }}"
+    - name: Wait for the claim to bind
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: PersistentVolumeClaim
+        namespace: "{{ family_namespace }}"
+        name: family-data
+      register: family_claim
+      until: family_claim.resources | length == 1 and family_claim.resources[0].status.phase | default('') == 'Bound'
+      retries: 36
+      delay: 5
+    - name: Retain the backing volume if the claim is accidentally deleted
+      kubernetes.core.k8s:
+        state: patched
+        definition:
+          apiVersion: v1
+          kind: PersistentVolume
+          metadata:
+            name: "{{ family_claim.resources[0].spec.volumeName }}"
+          spec:
+            persistentVolumeReclaimPolicy: Retain
+    - name: Wait for this deployment rollout, not just any available pod
+      ansible.builtin.command:
+        argv: "{{ family_oc_args + ['rollout', 'status', 'deployment/family-web', '--timeout=300s'] }}"
+      changed_when: false
+    - name: Verify publicly trusted HTTPS and the protected login page
+      ansible.builtin.uri:
+        url: "https://{{ family_hostname }}/login"
+        ca_path: "{{ family_ca }}"
+        validate_certs: true
+        status_code: 200
+        return_content: true
+        timeout: 15
+      register: family_https
+      until: family_https.status | default(0) == 200 and 'Welcome back.' in (family_https.content | default(''))
+      retries: 12
+      delay: 5
+    - name: Report the website without disclosing credentials
+      ansible.builtin.debug:
+        msg: "Ready at https://{{ family_hostname }} — username {{ family_username }}. Use the password you entered. Credentials stay in family-auth, not Git or Vault (Vault sync is not configured)."

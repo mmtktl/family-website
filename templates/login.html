@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#183c36"><title>Welcome home · Our family</title><link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"></head>
+<body class="login-page"><main class="login-layout">
+  <section class="login-story"><span class="brand-mark" aria-hidden="true">f.</span><p class="eyebrow">OUR FAMILY, OUR LITTLE WORLD</p><h1>Good to<br>be home<span>.</span></h1><p>A private place for the little things<br>that bring us together.</p><div class="login-decoration" aria-hidden="true">⌂</div></section>
+  <section class="login-form"><p class="eyebrow">JUST FOR US</p><h2>Welcome back.</h2><p>Come on in. Your family space is waiting.</p>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="{{ url_for('login') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="username">Username</label><input id="username" name="username" autocomplete="username" maxlength="64" required>
+      <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+      <button class="button" type="submit">Sign in</button>
+    </form><p class="login-footnote">A private family space. Invitation only.</p>
+  </section>
+</main></body></html>

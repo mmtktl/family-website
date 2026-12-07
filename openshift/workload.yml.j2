@@ -1,0 +1,116 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: family-web
+  namespace: {{ family_namespace }}
+  labels:
+    app.kubernetes.io/name: family-web
+  annotations:
+    image.openshift.io/triggers: '[{"from":{"kind":"ImageStreamTag","name":"family-web:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"web\")].image"}]'
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      family.thekutlu.de/component: web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: family-web
+        family.thekutlu.de/component: web
+      annotations:
+        family.thekutlu.de/credentials-checksum: {{ family_credentials_checksum }}
+    spec:
+      serviceAccountName: family-web
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: {{ family_image | to_json }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: family-auth
+          env:
+            - name: FAMILY_DATABASE
+              value: /data/family.sqlite
+            - name: FAMILY_TIMEZONE
+              value: {{ family_timezone | to_json }}
+            - name: FAMILY_HOSTNAME
+              value: {{ family_hostname | to_json }}
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: {{ family_hostname | to_json }}
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: {{ family_hostname | to_json }}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: {{ family_hostname | to_json }}
+            periodSeconds: 20
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: family-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: family
+  namespace: {{ family_namespace }}
+  labels:
+    app.kubernetes.io/name: family-web
+spec:
+  host: {{ family_hostname }}
+  to:
+    kind: Service
+    name: family-web
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

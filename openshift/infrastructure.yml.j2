@@ -1,0 +1,84 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: family-web
+  namespace: {{ family_namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: family-data
+  namespace: {{ family_namespace }}
+  labels:
+    app.kubernetes.io/name: family-web
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ family_storage_class }}
+  resources:
+    requests:
+      storage: {{ family_storage_size }}
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: family-web
+  namespace: {{ family_namespace }}
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: family-web
+  namespace: {{ family_namespace }}
+spec:
+  runPolicy: Serial
+  successfulBuildsHistoryLimit: 2
+  failedBuildsHistoryLimit: 2
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: family-web:latest
+  triggers: []
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: family-web
+  namespace: {{ family_namespace }}
+spec:
+  type: ClusterIP
+  selector:
+    family.thekutlu.de/component: web
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: family-web
+  namespace: {{ family_namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      family.thekutlu.de/component: web
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-ingress
+      ports:
+        - protocol: TCP
+          port: 8080
+  # This demo needs no outbound network access. Build pods are not selected.
+  egress: []

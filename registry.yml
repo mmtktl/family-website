@@ -1,0 +1,117 @@
+---
+# Optional, cluster-wide prerequisite. This is intentionally NOT imported by
+# deploy.yml. Do not run it against an existing differently configured registry.
+- name: Explicitly enable the SNO internal registry with persistent local storage
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - config.yml
+  vars_prompt:
+    - name: registry_confirmation
+      prompt: This enables the CLUSTER-WIDE internal registry with a 10Gi LVM PVC. Type ENABLE to continue
+      private: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    family_kubeconfig: "{{ lookup('env', 'KUBECONFIG') | default(lookup('env', 'K8S_AUTH_KUBECONFIG'), true) }}"
+    family_ca: "{{ lookup('env', 'FAMILY_CLUSTER_CA') | default(lookup('ansible.builtin.pipe', (ansible_playbook_python | quote) ~ ' -m certifi'), true) }}"
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ family_kubeconfig }}"
+      validate_certs: true
+      ca_cert: "{{ family_ca }}"
+  tasks:
+    - name: Require explicit consent and an administration kubeconfig
+      ansible.builtin.assert:
+        that:
+          - registry_confirmation == 'ENABLE'
+          - not ansible_check_mode
+          - family_kubeconfig | length > 0
+          - "':' not in family_kubeconfig"
+    - name: Inspect the existing cluster-wide registry settings
+      kubernetes.core.k8s_info:
+        api_version: imageregistry.operator.openshift.io/v1
+        kind: Config
+        name: cluster
+      register: family_registry_before
+    - name: Refuse replacing any existing different persistent registry configuration
+      ansible.builtin.assert:
+        that:
+          - family_registry_before.resources | length == 1
+          - not (family_registry_before.resources[0].spec.defaultRoute | default(false))
+          - family_registry_before.resources[0].spec.get('routes', []) | length == 0
+          - >-
+            (family_registry_before.resources[0].spec.managementState == 'Removed' and
+             family_registry_before.resources[0].spec.get('storage', {}) | length == 0) or
+            (family_registry_before.resources[0].spec.managementState == 'Managed' and
+             family_registry_before.resources[0].spec.get('storage', {}).get('pvc', {}).get('claim') == 'family-registry-data')
+        fail_msg: Registry has an existing different storage or public-route configuration. Review it manually; this playbook will not replace it.
+    - name: Allocate persistent registry storage separately from website data
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: family-registry-data
+            namespace: openshift-image-registry
+          spec:
+            accessModes: [ReadWriteOnce]
+            volumeMode: Filesystem
+            storageClassName: "{{ family_storage_class }}"
+            resources:
+              requests:
+                storage: 10Gi
+    - name: Enable the singleton registry with a Recreate strategy for RWO storage
+      kubernetes.core.k8s:
+        state: patched
+        merge_type: [merge]
+        definition:
+          apiVersion: imageregistry.operator.openshift.io/v1
+          kind: Config
+          metadata:
+            name: cluster
+          spec:
+            managementState: Managed
+            replicas: 1
+            rolloutStrategy: Recreate
+            storage:
+              pvc:
+                claim: family-registry-data
+    - name: Wait for registry storage to bind
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: PersistentVolumeClaim
+        namespace: openshift-image-registry
+        name: family-registry-data
+      register: family_registry_claim
+      until: family_registry_claim.resources | length == 1 and family_registry_claim.resources[0].status.phase | default('') == 'Bound'
+      retries: 60
+      delay: 5
+    - name: Retain the registry's backing volume
+      kubernetes.core.k8s:
+        state: patched
+        definition:
+          apiVersion: v1
+          kind: PersistentVolume
+          metadata:
+            name: "{{ family_registry_claim.resources[0].spec.volumeName }}"
+          spec:
+            persistentVolumeReclaimPolicy: Retain
+    - name: Wait for the registry operator to finish reconciliation
+      kubernetes.core.k8s_info:
+        api_version: imageregistry.operator.openshift.io/v1
+        kind: Config
+        name: cluster
+      register: family_registry_after
+      until: >-
+        family_registry_after.resources | length == 1 and
+        (family_registry_after.resources[0].status.conditions | default([]) | selectattr('type', 'equalto', 'Available') | map(attribute='status') | list) == ['True'] and
+        (family_registry_after.resources[0].status.conditions | default([]) | selectattr('type', 'equalto', 'Removed') | selectattr('status', 'equalto', 'True') | list | length) == 0 and
+        (family_registry_after.resources[0].status.conditions | default([]) | selectattr('type', 'equalto', 'Progressing') | map(attribute='status') | list) == ['False'] and
+        (family_registry_after.resources[0].status.conditions | default([]) | selectattr('type', 'equalto', 'Degraded') | map(attribute='status') | list) == ['False']
+      retries: 60
+      delay: 5
+    - name: Report the explicit prerequisite without changing website resources
+      ansible.builtin.debug:
+        msg: Persistent internal registry is ready. This is a shared cluster service, not part of website deletion. Run make deploy next.

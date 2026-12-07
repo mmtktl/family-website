@@ -1,0 +1,5 @@
+---
+collections:
+  - name: kubernetes.core
+    version: '>=6,<7'
+    source: https://galaxy.ansible.com
