@@ -30,7 +30,7 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(route["tls"], dict(termination="edge", insecureEdgeTerminationPolicy="Redirect"))
         self.assertEqual(self.resource("Service")["spec"]["type"], "ClusterIP")
 
-    def test_restricted_single_replica_with_persistent_sqlite(self):
+    def test_restricted_single_replica_with_external_postgres(self):
         spec = self.resource("Deployment")["spec"]
         self.assertEqual(spec["replicas"], 1)
         self.assertEqual(spec["strategy"]["type"], "Recreate")
@@ -41,11 +41,14 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
         self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
         self.assertIn("@sha256:", container["image"])
-        self.assertEqual(self.resource("PersistentVolumeClaim")["spec"]["storageClassName"], "lvms-vg1")
+        self.assertFalse(any(r['kind'] == 'PersistentVolumeClaim' for r in self.resources))
+        self.assertIn('FAMILY_DATABASE_URL', str(container['env']))
+        self.assertFalse(any(v.get('persistentVolumeClaim') for v in pod['volumes']))
 
-    def test_no_outbound_access_and_only_router_inbound(self):
+    def test_database_and_dns_egress_and_only_router_inbound(self):
         policy = self.resource("NetworkPolicy")["spec"]
-        self.assertEqual(policy["egress"], [])
+        self.assertEqual(policy['egress'][0]['ports'][0]['port'], 5432)
+        self.assertFalse(any(p['port'] == 443 for rule in policy['egress'] for p in rule['ports']))
         self.assertEqual(policy["ingress"][0]["from"][0]["namespaceSelector"]["matchLabels"], {"kubernetes.io/metadata.name": "openshift-ingress"})
 
     def test_manifests_have_no_secret_data_and_standalone_build_is_allowlisted(self):
@@ -60,7 +63,22 @@ class DeploymentTests(unittest.TestCase):
             self.assertIn("templates/login.html", copied)
             self.assertNotIn("deploy.yml", copied)
             self.assertNotIn("config.yml", copied)
-            self.assertTrue(all(name in {"Dockerfile", "requirements.txt", "app.py"} or name.startswith(("templates/", "static/")) for name in copied))
+            self.assertTrue(all(name in {"Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py"} or name.startswith(("templates/", "static/")) for name in copied))
+
+    def test_refresh_is_scheduled_nonoverlapping_and_bounded(self):
+        cron = self.resource('CronJob')['spec']
+        self.assertEqual(cron['schedule'], '*/15 * * * *')
+        self.assertEqual(cron['concurrencyPolicy'], 'Forbid')
+        self.assertEqual(cron['jobTemplate']['spec']['activeDeadlineSeconds'], 600)
+        self.assertIn('refresh-prices', cron['jobTemplate']['spec']['template']['spec']['containers'][0]['command'])
+
+    def test_only_public_database_ca_is_mounted(self):
+        pods = [self.resource('Deployment')['spec']['template']['spec'],
+                self.resource('Job')['spec']['template']['spec'],
+                self.resource('CronJob')['spec']['jobTemplate']['spec']['template']['spec']]
+        for pod in pods:
+            ca = next(v for v in pod['volumes'] if v['name'] == 'postgres-ca')
+            self.assertEqual(ca['secret']['items'], [{'key': 'ca.crt', 'path': 'ca.crt'}])
 
     def test_registry_bootstrap_is_separate_and_confirmation_gated(self):
         deploy = (ROOT / 'deploy.yml').read_text()

@@ -1,9 +1,11 @@
 import base64
+import json
 from datetime import datetime
 import importlib.util
 from pathlib import Path
 import re
 import sys
+import sqlite3
 import tempfile
 import unittest
 from zoneinfo import ZoneInfo
@@ -25,17 +27,20 @@ class FamilyTests(unittest.TestCase):
     def setUpClass(cls):
         cls.password = "a-test-password-not-for-real-use"
         cls.password_hash = generate_password_hash(cls.password, method="scrypt:32768:8:1")
+        cls.second_password = "a-different-test-password-for-selisko"
+        cls.second_hash = generate_password_hash(cls.second_password, method="scrypt:32768:8:1")
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.config = dict(
             TESTING=True, SECRET_KEY="test-signing-key-with-at-least-32-characters",
-            PASSWORD_HASH=self.password_hash, FAMILY_USERNAME="family",
-            DATABASE=str(Path(self.directory.name) / "family.sqlite"),
+            USERS_JSON=json.dumps({"mmtktl": self.password_hash, "selisko": self.second_hash}),
+            DATABASE_URL="sqlite:///" + str(Path(self.directory.name) / "family.sqlite"),
             TIMEZONE="Europe/Berlin", TRUSTED_HOSTS=["localhost"],
         )
         self.app = create_app(self.config)
+        self.addCleanup(self.app.extensions['database'].dispose)
         self.client = self.app.test_client()
 
     def get(self, path):
@@ -48,11 +53,11 @@ class FamilyTests(unittest.TestCase):
         page = self.get(path).get_data(as_text=True)
         return re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
 
-    def login(self, password=None, username="family"):
+    def login(self, password=None, username="mmtktl"):
         return self.post("/login", dict(csrf_token=self.csrf(), username=username, password=password or self.password))
 
     def test_home_and_tasks_require_login(self):
-        for path in ("/", "/tasks"):
+        for path in ("/", "/tasks", "/savings"):
             response = self.get(path)
             self.assertEqual(response.status_code, 302)
             self.assertTrue(response.location.endswith("/login"))
@@ -84,7 +89,7 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(self.post("/tasks/plants/toggle", data).status_code, 302)
         self.assertIn("1 of 2 done", self.get("/tasks").get_data(as_text=True))
         other = create_app(self.config).test_client()
-        other.post("/login", data=dict(csrf_token=re.search(r'name="csrf_token" value="([^"]+)"', other.get("/login", base_url="https://localhost").text).group(1), username="family", password=self.password), base_url="https://localhost")
+        other.post("/login", data=dict(csrf_token=re.search(r'name="csrf_token" value="([^"]+)"', other.get("/login", base_url="https://localhost").text).group(1), username="mmtktl", password=self.password), base_url="https://localhost")
         self.assertIn("1 of 2 done", other.get("/tasks", base_url="https://localhost").text)
         self.post("/tasks/plants/toggle", data)
         self.assertIn("0 of 2 done", self.get("/tasks").text)
@@ -122,7 +127,27 @@ class FamilyTests(unittest.TestCase):
 
     def test_application_fails_closed_without_credentials(self):
         with self.assertRaises(RuntimeError):
-            create_app(dict(self.config, SECRET_KEY="", PASSWORD_HASH=""))
+            create_app(dict(self.config, SECRET_KEY="", USERS_JSON="{}"))
+
+    def test_exactly_two_users_with_independent_passwords(self):
+        self.assertEqual(self.login(username='family').status_code, 401)
+        self.assertEqual(self.login(username='selisko').status_code, 401)
+        self.assertEqual(self.login(username='selisko', password=self.second_password).status_code, 302)
+        with self.assertRaises(RuntimeError):
+            create_app(dict(self.config, USERS_JSON=json.dumps({'mmtktl': self.password_hash})))
+
+    def test_sqlite_task_import_is_idempotent(self):
+        backup = Path(self.directory.name) / 'legacy.sqlite'
+        today = datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat()
+        with sqlite3.connect(backup) as old:
+            old.execute('CREATE TABLE completion (day TEXT, task TEXT)')
+            old.execute('INSERT INTO completion VALUES (?, ?)', (today, 'plants'))
+        runner = self.app.test_cli_runner()
+        for _ in range(2):
+            result = runner.invoke(args=['import-tasks', str(backup)])
+            self.assertEqual(result.exit_code, 0, result.output)
+        self.login()
+        self.assertIn('1 of 2 done', self.get('/tasks').text)
 
     def test_credentials_preserved_and_rotation_is_explicit(self):
         payload = dict(username="family", password=self.password)

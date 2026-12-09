@@ -8,7 +8,7 @@ help:
 	@echo "test          Test login, CSRF, persistence and OpenShift manifest guardrails"
 	@echo "syntax-check  Validate the standalone Ansible playbook offline"
 	@echo "registry      OPTIONAL cluster-wide registry bootstrap (10Gi PVC; asks ENABLE)"
-	@echo "deploy        Prompt for a password, build in OpenShift, deploy and verify HTTPS"
+	@echo "deploy        Build and deploy using infrastructure-managed Vault Secrets and PostgreSQL"
 
 install:
 	$(PYTHON) -m pip install -r requirements.txt -r requirements-deploy.txt

@@ -7,7 +7,7 @@ metadata:
   labels:
     app.kubernetes.io/name: family-web
   annotations:
-    image.openshift.io/triggers: '[{"from":{"kind":"ImageStreamTag","name":"family-web:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"web\")].image"}]'
+    image.openshift.io/triggers: null
 spec:
   replicas: 1
   revisionHistoryLimit: 3
@@ -21,8 +21,6 @@ spec:
       labels:
         app.kubernetes.io/name: family-web
         family.thekutlu.de/component: web
-      annotations:
-        family.thekutlu.de/credentials-checksum: {{ family_credentials_checksum }}
     spec:
       serviceAccountName: family-web
       automountServiceAccountToken: false
@@ -41,8 +39,11 @@ spec:
             - secretRef:
                 name: family-auth
           env:
-            - name: FAMILY_DATABASE
-              value: /data/family.sqlite
+            - name: FAMILY_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: family-database
+                  key: FAMILY_DATABASE_URL
             - name: FAMILY_TIMEZONE
               value: {{ family_timezone | to_json }}
             - name: FAMILY_HOSTNAME
@@ -85,14 +86,18 @@ spec:
                   value: {{ family_hostname | to_json }}
             periodSeconds: 20
           volumeMounts:
-            - name: data
-              mountPath: /data
+            - name: postgres-ca
+              mountPath: /etc/postgresql-ca
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: family-data
+        - name: postgres-ca
+          secret:
+            secretName: family-postgres-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
@@ -114,3 +119,58 @@ spec:
   tls:
     termination: edge
     insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: family-prices
+  namespace: {{ family_namespace }}
+spec:
+  schedule: {{ family_quote_schedule | to_json }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 600
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            family.thekutlu.de/component: prices
+        spec:
+          serviceAccountName: family-web
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: prices
+              image: {{ family_image | to_json }}
+              command: [python, -m, flask, --app, app, refresh-prices]
+              volumeMounts:
+                - name: postgres-ca
+                  mountPath: /etc/postgresql-ca
+                  readOnly: true
+              envFrom:
+                - secretRef: {name: family-auth}
+              env:
+                - name: FAMILY_DATABASE_URL
+                  valueFrom:
+                    secretKeyRef: {name: family-database, key: FAMILY_DATABASE_URL}
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {cpu: 500m, memory: 256Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+          volumes:
+            - name: postgres-ca
+              secret:
+                secretName: family-postgres-ca
+                items:
+                  - key: ca.crt
+                    path: ca.crt

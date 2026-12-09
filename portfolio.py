@@ -1,0 +1,97 @@
+"""Decimal average-cost ledger and cached market valuations, without currency mixing."""
+from collections import defaultdict
+from datetime import date, datetime, timezone, timedelta
+from decimal import Decimal, InvalidOperation
+import re
+import uuid
+from sqlalchemy import select
+from storage import trades, quotes
+
+ZERO = Decimal("0")
+
+
+def positive_decimal(value):
+    try:
+        number = Decimal(value)
+        if not number.is_finite() or not ZERO < number <= Decimal("1000000000"):
+            raise ValueError()
+        if number != number.quantize(Decimal("0.00000001")):
+            raise ValueError()
+        return number
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError("Quantity and price must be positive numbers, at most 1 billion, with up to 8 decimal places.") from None
+
+
+def parse_trade(form):
+    ticker = form.get("ticker", "").strip().upper()
+    currency = form.get("currency", "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9.^=-]{0,23}", ticker):
+        raise ValueError("Enter a Yahoo ticker such as AAPL, VWCE.DE or BRK-B.")
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        raise ValueError("Use a three-letter currency such as EUR, USD or GBP (not pence).")
+    if form.get("side") not in {"buy", "sell"}:
+        raise ValueError("Choose buy or sell.")
+    try:
+        day = date.fromisoformat(form.get("day", ""))
+    except ValueError:
+        raise ValueError("Enter a valid trade date.") from None
+    if day > date.today():
+        raise ValueError("The trade date cannot be in the future.")
+    return dict(ticker=ticker, currency=currency, side=form["side"], day=day.isoformat(),
+                quantity=positive_decimal(form.get("quantity")), price=positive_decimal(form.get("price")))
+
+
+def ledger(rows):
+    positions = {}
+    for row in sorted(rows, key=lambda r: (r["day"], r["created"], r["id"])):
+        key = (row["owner"], row["ticker"], row["currency"])
+        p = positions.setdefault(key, dict(owner=key[0], ticker=key[1], currency=key[2],
+                                           quantity=ZERO, cost=ZERO, realized=ZERO))
+        qty, price = row["quantity"], row["price"]
+        if row["side"] == "buy":
+            p["quantity"] += qty
+            p["cost"] += qty * price
+        else:
+            if qty > p["quantity"]:
+                raise ValueError(f"This would sell more {row['ticker']} than you owned on {row['day']}.")
+            basis = p["cost"] * qty / p["quantity"]
+            p["realized"] += qty * price - basis
+            p["quantity"] -= qty
+            p["cost"] -= basis
+            if not p["quantity"]:
+                p["cost"] = ZERO
+    return list(positions.values())
+
+
+def dashboard(db, owner):
+    query = select(trades).order_by(trades.c.day, trades.c.created, trades.c.id)
+    if owner != "all":
+        query = query.where(trades.c.owner == owner)
+    rows = [dict(r) for r in db.execute(query).mappings()]
+    prices = {r["ticker"]: r for r in db.execute(select(quotes)).mappings()}
+    positions = ledger(rows)
+    totals = defaultdict(lambda: dict(cost=ZERO, value=ZERO, realized=ZERO, unrealized=ZERO,
+                                      missing=0, stale=0, count=0))
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+    for p in positions:
+        total = totals[p["currency"]]
+        total["realized"] += p["realized"]
+        total["cost"] += p["cost"]
+        p["average"] = p["cost"] / p["quantity"] if p["quantity"] else ZERO
+        q = prices.get(p["ticker"])
+        p.update(quote=q, value=None, unrealized=None, percent=None, stale=False)
+        if not p["quantity"]:
+            continue
+        total["count"] += 1
+        if not q or q["price"] is None or q["currency"] != p["currency"]:
+            total["missing"] += 1
+            continue
+        p["value"] = p["quantity"] * q["price"]
+        p["unrealized"] = p["value"] - p["cost"]
+        p["percent"] = p["unrealized"] / p["cost"] * 100
+        p["stale"] = bool(q["error"] or not q["checked_at"] or q["checked_at"] < cutoff)
+        total["stale"] += int(p["stale"])
+        total["value"] += p["value"]
+        total["unrealized"] += p["unrealized"]
+    return dict(positions=positions, summaries=dict(totals), trades=list(reversed(rows)),
+                trade_id=str(uuid.uuid4()))

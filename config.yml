@@ -4,6 +4,6 @@ family_hostname: family.apps.ocp4.thekutlu.de
 family_storage_class: lvms-vg1
 family_storage_size: 1Gi
 family_timezone: Europe/Berlin
-family_username: family
-# Deliberately one replica with SQLite; do not scale this deployment horizontally.
-# For a private installation CA, set FAMILY_CLUSTER_CA to its local PEM bundle.
+family_quote_schedule: '*/15 * * * *'
+# PostgreSQL and Vault integration are infrastructure-owned; see docs/platform-setup.md.
+# Retain a single web worker/replica for the in-memory login rate limiter.

@@ -1,0 +1,13 @@
+---
+version: 3
+images:
+  base_image:
+    name: registry.redhat.io/ansible-automation-platform-26/ee-minimal-rhel9:latest
+dependencies:
+  galaxy: collections/requirements.yml
+  python: requirements-deploy.txt
+  system:
+    - tar
+    - gzip
+# Add an approved, cluster-compatible oc binary to this image before using it.
+# See docs/platform-setup.md; no runtime curl/download of an unverified CLI.
