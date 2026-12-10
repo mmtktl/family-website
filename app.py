@@ -18,7 +18,7 @@ from flask import Flask, abort, flash, g, redirect, render_template, request, se
 from werkzeug.security import check_password_hash
 from sqlalchemy import select, insert, delete, update
 from storage import USERS, make_engine, initialize, completion, trades, lock_account
-from portfolio import parse_trade, ledger, dashboard
+from portfolio import parse_trade, ledger, dashboard, money
 
 
 TASKS = (
@@ -82,6 +82,7 @@ def create_app(test_config=None):
     app.jinja_env.globals["csrf_token"] = csrf_token
     # Keep Decimal formatting exact even for large positions (no float conversion).
     app.jinja_env.filters["decimal"] = lambda value, spec=".2f": format(value, spec)
+    app.jinja_env.filters["money"] = money
     app.jinja_env.filters["shares"] = lambda value: format(value, ".8f").rstrip("0").rstrip(".")
 
     @app.before_request

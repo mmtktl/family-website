@@ -11,6 +11,11 @@ Vault Secrets Operator. PostgreSQL stores task history, trades and cached prices
   modify only their own trades. Totals remain separate for each currency.
 - **Prices:** an OpenShift CronJob fetches Yahoo quotes every 15 minutes. Missing,
   mismatched and stale quotes are visible. A failed refresh keeps the last price.
+- **Display:** monetary amounts use currency symbols/codes and thousands separators.
+  Holdings show cached stock names beneath tickers; long names have an ellipsis,
+  a full-name hover tooltip, and expand on keyboard focus. Names populate on the
+  next successful price refresh. Deployment's `init-db` creates the additive
+  `instrument` table without altering existing trades or quotes.
 - **Authentication:** exactly two named accounts, scrypt hashes, HTTPS cookies,
   CSRF checks and an eight-hour session. No default passwords or public sign-up.
 

@@ -5,9 +5,18 @@ from decimal import Decimal, InvalidOperation
 import re
 import uuid
 from sqlalchemy import select
-from storage import trades, quotes
+from storage import trades, quotes, instruments
 
 ZERO = Decimal("0")
+
+
+def money(value, currency, places=2, signed=False):
+    """Display Decimal amounts without losing precision or mixing currencies."""
+    amount = value.quantize(Decimal(1).scaleb(-places))
+    sign = '-' if amount < 0 else '+' if signed and amount > 0 else ''
+    prefix = {'USD': '$', 'EUR': '€', 'GBP': '£', 'JPY': '¥',
+              'CAD': 'CA$', 'AUD': 'A$', 'CHF': 'CHF ', 'TRY': '₺'}.get(currency, currency + ' ')
+    return f'{sign}{prefix}{abs(amount):,.{places}f}'
 
 
 def positive_decimal(value):
@@ -69,11 +78,13 @@ def dashboard(db, owner):
         query = query.where(trades.c.owner == owner)
     rows = [dict(r) for r in db.execute(query).mappings()]
     prices = {r["ticker"]: r for r in db.execute(select(quotes)).mappings()}
+    names = dict(db.execute(select(instruments.c.ticker, instruments.c.name)).all())
     positions = ledger(rows)
     totals = defaultdict(lambda: dict(cost=ZERO, value=ZERO, realized=ZERO, unrealized=ZERO,
                                       missing=0, stale=0, count=0))
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
     for p in positions:
+        p['name'] = names.get(p['ticker'])
         total = totals[p["currency"]]
         total["realized"] += p["realized"]
         total["cost"] += p["cost"]
