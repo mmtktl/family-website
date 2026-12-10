@@ -55,7 +55,7 @@ def ledger(rows):
     for row in sorted(rows, key=lambda r: (r["day"], r["created"], r["id"])):
         key = (row["owner"], row["ticker"], row["currency"])
         p = positions.setdefault(key, dict(owner=key[0], ticker=key[1], currency=key[2],
-                                           quantity=ZERO, cost=ZERO, realized=ZERO))
+                                           quantity=ZERO, cost=ZERO, realized=ZERO, sold_cost=ZERO))
         qty, price = row["quantity"], row["price"]
         if row["side"] == "buy":
             p["quantity"] += qty
@@ -65,6 +65,7 @@ def ledger(rows):
                 raise ValueError(f"This would sell more {row['ticker']} than you owned on {row['day']}.")
             basis = p["cost"] * qty / p["quantity"]
             p["realized"] += qty * price - basis
+            p["sold_cost"] += basis
             p["quantity"] -= qty
             p["cost"] -= basis
             if not p["quantity"]:
@@ -81,12 +82,13 @@ def dashboard(db, owner):
     names = dict(db.execute(select(instruments.c.ticker, instruments.c.name)).all())
     positions = ledger(rows)
     totals = defaultdict(lambda: dict(cost=ZERO, value=ZERO, realized=ZERO, unrealized=ZERO,
-                                      missing=0, stale=0, count=0))
+                                      sold_cost=ZERO, missing=0, stale=0, count=0))
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
     for p in positions:
         p['name'] = names.get(p['ticker'])
         total = totals[p["currency"]]
         total["realized"] += p["realized"]
+        total["sold_cost"] += p["sold_cost"]
         total["cost"] += p["cost"]
         p["average"] = p["cost"] / p["quantity"] if p["quantity"] else ZERO
         q = prices.get(p["ticker"])
@@ -104,5 +106,11 @@ def dashboard(db, owner):
         total["stale"] += int(p["stale"])
         total["value"] += p["value"]
         total["unrealized"] += p["unrealized"]
+    for total in totals.values():
+        # Weight by invested cost, not by averaging individual stock returns.
+        total['unrealized_percent'] = (total['unrealized'] / total['cost'] * 100
+                                       if total['cost'] and not total['missing'] else None)
+        total['realized_percent'] = (total['realized'] / total['sold_cost'] * 100
+                                     if total['sold_cost'] else None)
     return dict(positions=positions, summaries=dict(totals), trades=list(reversed(rows)),
                 trade_id=str(uuid.uuid4()))

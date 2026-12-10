@@ -121,6 +121,33 @@ class SavingsTests(unittest.TestCase):
     def test_savings_mutations_require_csrf(self):
         self.assertEqual(self.post('/savings/trades', {}).status_code, 400)
 
+    def test_currency_return_percentages_are_cost_weighted(self):
+        self.trade(quantity='10', price='100')
+        self.trade(ticker='MSFT', quantity='10', price='900')
+        def good(ticker):
+            return dict(price=Decimal('200' if ticker == 'AAPL' else '900'), currency='USD',
+                        market_time=datetime.now(timezone.utc).isoformat())
+        refresh(self.engine, good)
+        total = self.state()['summaries']['USD']
+        self.assertEqual(total['unrealized_percent'], 10)  # Not the unweighted 50%.
+        self.assertIsNone(total['realized_percent'])
+        self.trade(side='sell', quantity='5', price='120', day='2025-01-02')
+        total = self.state()['summaries']['USD']
+        self.assertEqual(total['realized_percent'], 20)
+        self.assertEqual(total['unrealized_percent'], Decimal(500) / 9500 * 100)
+        html = self.get('/savings').text
+        self.assertIn('+5.26%', html)
+        self.assertIn('+20.00%', html)
+        self.trade(ticker='UNKNOWN', currency='USD')
+        self.assertIsNone(self.state()['summaries']['USD']['unrealized_percent'])
+
+    def test_closed_losing_position_return(self):
+        self.trade()
+        self.trade(side='sell', quantity='10', price='80', day='2025-01-02')
+        total = self.state()['summaries']['USD']
+        self.assertIsNone(total['unrealized_percent'])
+        self.assertEqual(total['realized_percent'], -20)
+
     def test_money_preserves_precision_signs_and_currency(self):
         self.assertEqual(money(Decimal('21719.06'), 'USD'), '$21,719.06')
         self.assertEqual(money(Decimal('-21719.06'), 'EUR', signed=True), '-€21,719.06')

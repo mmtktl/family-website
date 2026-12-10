@@ -15,7 +15,16 @@
 <form method="get" class="portfolio-filter"><label for="user">Portfolio</label><select id="user" name="user"><option value="all">Combined</option>{% for user in users %}<option value="{{ user }}" {% if selected_user == user %}selected{% endif %}>{{ user }}</option>{% endfor %}</select><button class="button">Show portfolio</button></form>
 {% for currency, summary in summaries.items() %}
 <section class="card portfolio-summary" aria-label="{{ currency }} summary"><h2>{{ currency }} · {{ 'Both of us' if selected_user == 'all' else selected_user }}</h2>
-<div class="metrics"><div><small>Remaining purchase cost</small><strong>{{ summary.cost|money(currency) }}</strong></div><div><small>Market value{{ ' (partial)' if summary.missing }}</small><strong>{{ summary.value|money(currency) if not summary.missing else 'Incomplete' }}</strong></div><div><small>Unrealized gain / loss</small><strong class="{{ 'gain' if summary.unrealized >= 0 else 'loss' }}">{{ summary.unrealized|money(currency, signed=true) if not summary.missing else 'Incomplete' }}</strong></div><div><small>Realized gain / loss</small><strong class="{{ 'gain' if summary.realized >= 0 else 'loss' }}">{{ summary.realized|money(currency, signed=true) }}</strong></div></div>
+<div class="metrics">
+  <div><small>Remaining purchase cost</small><strong>{{ summary.cost|money(currency) }}</strong></div>
+  <div><small>Market value{{ ' (partial)' if summary.missing }}</small><strong>{{ summary.value|money(currency) if not summary.missing else 'Incomplete' }}</strong></div>
+  <div><small>Unrealized gain / loss</small><strong class="{{ 'gain' if summary.unrealized >= 0 else 'loss' }}">{{ summary.unrealized|money(currency, signed=true) if not summary.missing else 'Incomplete' }}</strong>
+    <span class="return-percent {{ 'gain' if summary.unrealized >= 0 else 'loss' }}" title="Gain or loss divided by the purchase cost of current holdings">{{ summary.unrealized_percent|decimal('+.2f') ~ '%' if summary.unrealized_percent is not none else '—' }}</span>
+  </div>
+  <div><small>Realized gain / loss</small><strong class="{{ 'gain' if summary.realized >= 0 else 'loss' }}">{{ summary.realized|money(currency, signed=true) }}</strong>
+    <span class="return-percent {{ 'gain' if summary.realized >= 0 else 'loss' }}" title="Realized gain or loss divided by the purchase cost of shares sold">{{ summary.realized_percent|decimal('+.2f') ~ '%' if summary.realized_percent is not none else '—' }}</span>
+  </div>
+</div>
 {% if summary.missing %}<p role="status">{{ summary.missing }} open position(s) have no matching price. Totals are incomplete; check ticker and currency.</p>{% endif %}
 {% if summary.stale %}<p role="status">{{ summary.stale }} position(s) use a cached price whose refresh failed or is overdue.</p>{% endif %}
 </section>
