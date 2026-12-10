@@ -7,7 +7,7 @@ from sqlalchemy import insert, select
 import unittest
 import test_app
 from storage import trades, quotes
-from portfolio import dashboard, money
+from portfolio import dashboard, money, allocation
 from prices import refresh, yahoo_quote
 
 
@@ -120,6 +120,36 @@ class SavingsTests(unittest.TestCase):
 
     def test_savings_mutations_require_csrf(self):
         self.assertEqual(self.post('/savings/trades', {}).status_code, 400)
+
+    def test_pie_aggregates_stocks_and_separates_currencies(self):
+        def position(ticker, currency, value, quantity=1):
+            return dict(ticker=ticker, currency=currency, value=Decimal(value), quantity=quantity, name=ticker)
+        positions = [position('AAPL', 'USD', '100'), position('AAPL', 'USD', '200'),
+                     position('MSFT', 'USD', '100'), position('SAP.DE', 'EUR', '900'),
+                     position('CLOSED', 'USD', '0', quantity=0)]
+        slices = allocation(positions, 'USD')
+        self.assertEqual([(s['ticker'], s['percent']) for s in slices], [('AAPL', 75), ('MSFT', 25)])
+        self.assertEqual(slices[0]['value'], 300)
+        self.assertTrue(all(not s['full'] for s in slices))
+        self.assertTrue(all('nan' not in s['path'].lower() for s in slices))
+        self.assertTrue(allocation(positions, 'EUR')[0]['full'])
+        self.assertEqual(allocation(positions, 'GBP'), [])
+
+    def test_pie_renders_hover_details_and_waits_for_missing_quotes(self):
+        self.trade()
+        self.assertEqual(self.state()['summaries']['USD']['allocation'], [])
+        def good(_ticker):
+            return dict(price=Decimal('120'), currency='USD', name='Apple Inc.',
+                        market_time=datetime.now(timezone.utc).isoformat())
+        refresh(self.engine, good)
+        html = self.get('/savings').text
+        self.assertIn('class="portfolio-pie"', html)
+        self.assertIn('<circle cx="150" cy="150" r="138"', html)
+        self.assertIn('Apple Inc.: $1,200.00 (100.00%)', html)
+        self.assertIn('class="pie-tooltip"', html)
+        self.assertIn("script-src 'none'", self.get('/savings').headers['Content-Security-Policy'])
+        self.trade(ticker='MISSING')
+        self.assertNotIn('class="portfolio-pie"', self.get('/savings').text)
 
     def test_currency_return_percentages_are_cost_weighted(self):
         self.trade(quantity='10', price='100')

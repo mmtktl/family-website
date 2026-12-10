@@ -27,6 +27,33 @@
 </div>
 {% if summary.missing %}<p role="status">{{ summary.missing }} open position(s) have no matching price. Totals are incomplete; check ticker and currency.</p>{% endif %}
 {% if summary.stale %}<p role="status">{{ summary.stale }} position(s) use a cached price whose refresh failed or is overdue.</p>{% endif %}
+<div class="allocation-section">
+  <h3>Portfolio allocation · {{ currency }}</h3>
+  <p class="quiet-note">By current market value. Hover, tap or focus a slice to see the stock and its share of this portfolio.</p>
+  {% if summary.allocation %}
+  <div class="allocation-layout">
+    <div class="portfolio-pie" role="group" aria-label="{{ currency }} portfolio allocation">
+      {% for stock in summary.allocation %}
+      <div class="pie-piece">
+        <svg class="pie-slice" viewBox="0 0 300 300" aria-label="{{ stock.ticker }} allocation">
+          {% set label = stock.ticker ~ (' · ' ~ stock.name if stock.name else '') ~ ': ' ~ (stock.value|money(currency)) ~ ' (' ~ (stock.percent|decimal('.2f')) ~ '%)' %}
+          {% if stock.full %}
+          <circle cx="150" cy="150" r="138" fill="{{ stock.color }}" tabindex="0" role="img" aria-label="{{ label }}"><title>{{ label }}</title></circle>
+          {% else %}
+          <path d="{{ stock.path }}" fill="{{ stock.color }}" tabindex="0" role="img" aria-label="{{ label }}"><title>{{ label }}</title></path>
+          {% endif %}
+        </svg>
+        <div class="pie-tooltip" aria-hidden="true"><strong>{{ stock.ticker }}</strong>{% if stock.name %}<span>{{ stock.name }}</span>{% endif %}<span>{{ stock.value|money(currency) }} · {{ stock.percent|decimal('.2f') }}%</span></div>
+      </div>
+      {% endfor %}
+    </div>
+    <ul class="allocation-legend" aria-label="{{ currency }} stock allocation values">
+      {% for stock in summary.allocation %}<li><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="{{ stock.color }}"/></svg><div><strong>{{ stock.ticker }}</strong>{% if stock.name %}<span class="legend-name" title="{{ stock.name }}">{{ stock.name }}</span>{% endif %}</div><div class="legend-value">{{ stock.percent|decimal('.2f') }}%<small>{{ stock.value|money(currency) }}</small></div></li>{% endfor %}
+    </ul>
+  </div>
+  {% elif summary.missing %}<p class="quiet-note">Allocation will appear when all open holdings have a matching price.</p>
+  {% else %}<p class="quiet-note">Add an open holding to see your portfolio allocation.</p>{% endif %}
+</div>
 </section>
 {% else %}<section class="card"><h2>A little beginning.</h2><p>No trades in this portfolio yet. Add your first purchase below.</p></section>{% endfor %}
 <section class="card portfolio-section"><h2>Holdings & performance</h2><p>Prices checked every 15 minutes. Market timestamps can be older when an exchange is closed or quotes are delayed. Reload this page to see updates.</p>

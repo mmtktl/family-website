@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 import re
 import uuid
+import math
 from sqlalchemy import select
 from storage import trades, quotes, instruments
 
@@ -73,6 +74,29 @@ def ledger(rows):
     return list(positions.values())
 
 
+def allocation(positions, currency):
+    """Group the selected users' open positions by stock, using market value."""
+    stocks = {}
+    for p in positions:
+        if p['currency'] != currency or not p['quantity'] or p['value'] is None:
+            continue
+        stock = stocks.setdefault(p['ticker'], dict(ticker=p['ticker'], name=p['name'], value=ZERO))
+        stock['value'] += p['value']
+    slices = sorted(stocks.values(), key=lambda stock: (-stock['value'], stock['ticker']))
+    total = sum((s['value'] for s in slices), ZERO)
+    angle = -math.pi / 2
+    colors = ('#183c36', '#568344', '#297d96', '#c07a31', '#895c99', '#b74f64', '#5270b1', '#727635')
+    for i, stock in enumerate(slices):
+        fraction = stock['value'] / total
+        end = angle + float(fraction) * math.tau
+        x1, y1 = 150 + 138 * math.cos(angle), 150 + 138 * math.sin(angle)
+        x2, y2 = 150 + 138 * math.cos(end), 150 + 138 * math.sin(end)
+        stock.update(percent=fraction * 100, color=colors[i % len(colors)], full=len(slices) == 1,
+                     path=f'M 150 150 L {x1:.6f} {y1:.6f} A 138 138 0 {int(fraction > Decimal("0.5"))} 1 {x2:.6f} {y2:.6f} Z')
+        angle = end
+    return slices
+
+
 def dashboard(db, owner):
     query = select(trades).order_by(trades.c.day, trades.c.created, trades.c.id)
     if owner != "all":
@@ -106,7 +130,8 @@ def dashboard(db, owner):
         total["stale"] += int(p["stale"])
         total["value"] += p["value"]
         total["unrealized"] += p["unrealized"]
-    for total in totals.values():
+    for currency, total in totals.items():
+        total['allocation'] = allocation(positions, currency) if not total['missing'] else []
         # Weight by invested cost, not by averaging individual stock returns.
         total['unrealized_percent'] = (total['unrealized'] / total['cost'] * 100
                                        if total['cost'] and not total['missing'] else None)
