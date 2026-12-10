@@ -6,20 +6,6 @@ metadata:
   namespace: {{ family_namespace }}
 automountServiceAccountToken: false
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: family-data
-  namespace: {{ family_namespace }}
-  labels:
-    app.kubernetes.io/name: family-web
-spec:
-  accessModes: [ReadWriteOnce]
-  storageClassName: {{ family_storage_class }}
-  resources:
-    requests:
-      storage: {{ family_storage_size }}
----
 apiVersion: image.openshift.io/v1
 kind: ImageStream
 metadata:
@@ -80,5 +66,57 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
-  # This demo needs no outbound network access. Build pods are not selected.
-  egress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: family-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: family-prices
+  namespace: {{ family_namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      family.thekutlu.de/component: prices
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: family-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - {protocol: UDP, port: 5353}
+        - {protocol: TCP, port: 5353}
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # Standard NetworkPolicy cannot allow by DNS name; only this worker gets HTTPS egress.
+    - ports:
+        - protocol: TCP
+          port: 443

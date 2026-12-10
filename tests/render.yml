@@ -8,22 +8,18 @@
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
     family_image: internal-registry/family@sha256:example
-    family_credentials_checksum: offline-example
-    fixture_credentials:
-      FAMILY_USERNAME: family
-      FAMILY_PASSWORD_HASH: test-hash-not-a-real-credential
-      FAMILY_SESSION_KEY: test-signing-key-not-a-real-credential
   tasks:
-    - name: Render both resource templates using the deployment's actual lookup
+    - name: Render application and schema resources using the deployment lookup
       ansible.builtin.set_fact:
         fixture_infrastructure: "{{ lookup('ansible.builtin.template', '../openshift/infrastructure.yml.j2') | from_yaml_all | list }}"
         fixture_workload: "{{ lookup('ansible.builtin.template', '../openshift/workload.yml.j2') | from_yaml_all | list }}"
-        fixture_secret_data: "{{ dict(fixture_credentials.keys() | zip(fixture_credentials.values() | map('b64encode'))) }}"
+        fixture_schema: "{{ lookup('ansible.builtin.template', '../openshift/schema.yml.j2') | from_yaml }}"
     - name: Check rendered resource identities and private Secret serialization
       ansible.builtin.assert:
         that:
           - fixture_infrastructure | length == 6
-          - fixture_workload | length == 2
+          - fixture_workload | length == 3
           - fixture_workload[1].spec.host == 'family.apps.ocp4.thekutlu.de'
           - fixture_workload[0].spec.template.spec.containers[0].image == family_image
-          - fixture_secret_data.FAMILY_USERNAME | b64decode == 'family'
+          - fixture_schema.kind == 'Job'
+          - fixture_schema.spec.template.spec.containers[0].command[-1] == 'init-db'

@@ -1,0 +1,103 @@
+# Copy/adapt in the infrastructure repository. Requires installed VSO CRDs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: family
+  labels:
+    app.kubernetes.io/part-of: family-demo
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: family-vault
+  namespace: family
+automountServiceAccountToken: false
+---
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultConnection
+metadata:
+  name: family-vault
+  namespace: family
+spec:
+  address: https://vault.vault.svc:8200
+  # Infrastructure must create this Secret with the Vault CA certificate only.
+  caCertSecretRef: vault-ca
+  skipTLSVerify: false
+---
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultAuth
+metadata:
+  name: family
+  namespace: family
+spec:
+  vaultConnectionRef: family-vault
+  method: kubernetes
+  mount: kubernetes
+  kubernetes:
+    role: family
+    serviceAccount: family-vault
+    audiences: [vault]
+---
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultStaticSecret
+metadata:
+  name: family-auth
+  namespace: family
+spec:
+  vaultAuthRef: family
+  mount: secret
+  type: kv-v2
+  path: family/auth
+  refreshAfter: 60s
+  destination:
+    create: true
+    overwrite: true # Deliberately adopts the old application's family-auth Secret.
+    name: family-auth
+    transformation:
+      excludeRaw: true
+      includes: ['^FAMILY_USERS_JSON$', '^FAMILY_SESSION_KEY$']
+  rolloutRestartTargets:
+    - kind: Deployment
+      name: family-web
+---
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultStaticSecret
+metadata:
+  name: family-database
+  namespace: family
+spec:
+  vaultAuthRef: family
+  mount: secret
+  type: kv-v2
+  path: family/database
+  refreshAfter: 60s
+  destination:
+    create: true
+    name: family-database
+    transformation:
+      excludeRaw: true
+      includes: ['^FAMILY_DATABASE_URL$']
+  rolloutRestartTargets:
+    - kind: Deployment
+      name: family-web
+---
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultStaticSecret
+metadata:
+  name: family-postgres-login
+  namespace: family
+spec:
+  vaultAuthRef: family
+  mount: secret
+  type: kv-v2
+  path: family/database
+  refreshAfter: 60s
+  destination:
+    create: true
+    name: family-postgres-login
+    type: kubernetes.io/basic-auth
+    labels:
+      cnpg.io/reload: 'true'
+    transformation:
+      excludeRaw: true
+      includes: ['^username$', '^password$']

@@ -6,7 +6,7 @@ WORKDIR /opt/app-root/src
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt && mkdir -p /data && chgrp 0 /data && chmod 0770 /data
-COPY app.py ./
+COPY app.py storage.py portfolio.py prices.py ./
 COPY templates/ ./templates/
 COPY static/ ./static/
 USER 1001

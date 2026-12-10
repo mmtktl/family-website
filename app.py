@@ -3,16 +3,22 @@
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 import hmac
+import json
 import os
 from pathlib import Path
 import secrets
 import sqlite3
 from threading import Lock
 import time
+import uuid
+import click
 from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash
+from sqlalchemy import select, insert, delete, update
+from storage import USERS, make_engine, initialize, completion, trades, lock_account
+from portfolio import parse_trade, ledger, dashboard
 
 
 TASKS = (
@@ -25,9 +31,8 @@ def create_app(test_config=None):
     app = Flask(__name__)
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("FAMILY_SESSION_KEY", ""),
-        PASSWORD_HASH=os.environ.get("FAMILY_PASSWORD_HASH", ""),
-        FAMILY_USERNAME=os.environ.get("FAMILY_USERNAME", "family"),
-        DATABASE=os.environ.get("FAMILY_DATABASE", "/data/family.sqlite"),
+        USERS_JSON=os.environ.get("FAMILY_USERS_JSON", "{}"),
+        DATABASE_URL=os.environ.get("FAMILY_DATABASE_URL", ""),
         TIMEZONE=os.environ.get("FAMILY_TIMEZONE", "Europe/Berlin"),
         TRUSTED_HOSTS=[os.environ.get("FAMILY_HOSTNAME", "family.apps.ocp4.thekutlu.de")],
         SESSION_COOKIE_NAME="__Host-family-session",
@@ -40,16 +45,18 @@ def create_app(test_config=None):
     )
     if test_config:
         app.config.update(test_config)
-    if len(app.config["SECRET_KEY"]) < 32 or not app.config["PASSWORD_HASH"].startswith("scrypt:"):
-        raise RuntimeError("Provide a strong FAMILY_SESSION_KEY and a scrypt FAMILY_PASSWORD_HASH.")
+    users = json.loads(app.config["USERS_JSON"])
+    if (len(app.config["SECRET_KEY"]) < 32 or not isinstance(users, dict)
+            or set(users) != set(USERS)
+            or any(not isinstance(value, str) or not value.startswith("scrypt:") for value in users.values())):
+        raise RuntimeError("Provide FAMILY_SESSION_KEY (32+ characters) and FAMILY_USERS_JSON with both scrypt password hashes.")
+    if not app.config["DATABASE_URL"]:
+        raise RuntimeError("Provide FAMILY_DATABASE_URL.")
+    engine = make_engine(app.config["DATABASE_URL"])
+    app.extensions["database"] = engine
+    if app.testing:
+        initialize(engine)
     timezone = ZoneInfo(app.config["TIMEZONE"])
-    Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(app.config["DATABASE"], timeout=10) as db:
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS completion "
-            "(day TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY (day, task))"
-        )
 
     # One Gunicorn worker: bounded, in-memory demo throttling. Not a distributed
     # abuse-prevention service. A restart clears the window; all sessions expire.
@@ -58,7 +65,7 @@ def create_app(test_config=None):
 
     def database():
         if "db" not in g:
-            g.db = sqlite3.connect(app.config["DATABASE"], timeout=10)
+            g.db = engine.connect()
         return g.db
 
     @app.teardown_appcontext
@@ -73,6 +80,9 @@ def create_app(test_config=None):
         return session["csrf"]
 
     app.jinja_env.globals["csrf_token"] = csrf_token
+    # Keep Decimal formatting exact even for large positions (no float conversion).
+    app.jinja_env.filters["decimal"] = lambda value, spec=".2f": format(value, spec)
+    app.jinja_env.filters["shares"] = lambda value: format(value, ".8f").rstrip("0").rstrip(".")
 
     @app.before_request
     def protect():
@@ -85,7 +95,7 @@ def create_app(test_config=None):
             supplied = request.form.get("csrf_token", "")
             if not expected or not hmac.compare_digest(expected, supplied):
                 abort(400, "Your form expired. Reload the page and try again.")
-        if request.endpoint not in {"login", "health", "live", "static"} and not session.get("authenticated"):
+        if request.endpoint not in {"login", "health", "live", "static"} and session.get("username") not in users:
             return redirect(url_for("login"))
 
     @app.after_request
@@ -116,17 +126,16 @@ def create_app(test_config=None):
                     return render_template("login.html", error="Too many attempts. Try again in a minute."), 429
                 attempts.append(now)
             # Always check the hash, even for an incorrect username.
-            valid_password = check_password_hash(app.config["PASSWORD_HASH"], request.form.get("password", ""))
-            valid_user = hmac.compare_digest(
-                request.form.get("username", "").encode(), app.config["FAMILY_USERNAME"].encode()
-            )
+            username = request.form.get("username", "")
+            valid_password = check_password_hash(users.get(username, users[USERS[0]]), request.form.get("password", ""))
+            valid_user = username in users
             if valid_user and valid_password:
                 with login_lock:
                     failed_logins["shared-account"].clear()
                 session.clear()
                 session.permanent = True
                 session["authenticated"] = True
-                session["username"] = app.config["FAMILY_USERNAME"]
+                session["username"] = username
                 session["csrf"] = secrets.token_urlsafe(32)
                 return redirect(url_for("home"))
             error = "The username or password isn't right. Please try again."
@@ -134,7 +143,7 @@ def create_app(test_config=None):
 
     def context():
         today = datetime.now(timezone)
-        completed = {row[0] for row in database().execute("SELECT task FROM completion WHERE day = ?", (today.date().isoformat(),))}
+        completed = set(database().execute(select(completion.c.task).where(completion.c.day == today.date().isoformat())).scalars())
         return dict(today=today, tasks=TASKS, completed=completed, total=len(TASKS))
 
     @app.get("/")
@@ -154,10 +163,12 @@ def create_app(test_config=None):
         if request.form.get("day") != day:
             flash("It's a new day. Please try that task again.")
             return redirect(url_for("tasks"))
-        with database() as db:
-            result = db.execute("DELETE FROM completion WHERE day = ? AND task = ?", (day, task_id))
+        with engine.begin() as db:
+            # Shared task checkmarks: serialize all toggles on one account row.
+            lock_account(db, USERS[0])
+            result = db.execute(delete(completion).where(completion.c.day == day, completion.c.task == task_id))
             if result.rowcount == 0:
-                db.execute("INSERT INTO completion (day, task) VALUES (?, ?)", (day, task_id))
+                db.execute(insert(completion).values(day=day, task=task_id))
         return redirect(url_for("tasks"))
 
     @app.post("/logout")
@@ -171,7 +182,96 @@ def create_app(test_config=None):
 
     @app.get("/healthz")
     def health():
-        database().execute("SELECT 1 FROM completion LIMIT 1")
+        database().execute(select(completion.c.task).limit(1))
+        database().execute(select(trades.c.id).limit(1))
         return {"status": "ready"}
+
+    @app.get("/savings")
+    def savings():
+        owner = request.args.get("user", "all")
+        if owner not in (*USERS, "all"):
+            abort(400)
+        return render_template("savings.html", active="savings", selected_user=owner,
+                               users=USERS, **dashboard(database(), owner), **context())
+
+    @app.post("/savings/trades")
+    def add_trade():
+        try:
+            values = parse_trade(request.form)
+            trade_id = str(uuid.UUID(request.form.get("trade_id", "")))
+            with engine.begin() as db:
+                owner = session["username"]
+                lock_account(db, owner)
+                existing = db.execute(select(trades).where(trades.c.id == trade_id)).mappings().first()
+                if existing:
+                    if existing["owner"] != owner:
+                        abort(403)
+                    flash("This trade was already saved.")
+                else:
+                    values.update(id=trade_id, owner=owner, created=datetime.now(ZoneInfo("UTC")).isoformat(), revision=1)
+                    rows = list(db.execute(select(trades).where(trades.c.owner == owner)).mappings())
+                    ledger([*rows, values])
+                    db.execute(insert(trades).values(**values))
+                    flash("Trade saved. Prices refresh every 15 minutes.")
+        except ValueError as error:
+            flash(str(error))
+            return redirect(url_for("savings")), 303
+        return redirect(url_for("savings")), 303
+
+    @app.post("/savings/trades/<trade_id>/<action>")
+    def change_trade(trade_id, action):
+        if action not in {"edit", "delete"}:
+            abort(404)
+        try:
+            with engine.begin() as db:
+                owner = session["username"]
+                lock_account(db, owner)
+                row = db.execute(select(trades).where(trades.c.id == trade_id)).mappings().first()
+                if row is None:
+                    abort(404)
+                if row["owner"] != owner:
+                    abort(403)
+                if str(row["revision"]) != request.form.get("revision"):
+                    abort(409, "This trade changed. Reload before editing.")
+                rows = list(db.execute(select(trades).where(trades.c.owner == owner, trades.c.id != trade_id)).mappings())
+                if action == "edit":
+                    values = parse_trade(request.form)
+                    ledger([*rows, dict(row, **values)])
+                    db.execute(update(trades).where(trades.c.id == trade_id).values(**values, revision=row["revision"] + 1))
+                else:
+                    if request.form.get("confirm") != "yes":
+                        raise ValueError("Confirm deletion of the mistaken trade. To record a sale, add a sell trade instead.")
+                    ledger(rows)
+                    db.execute(delete(trades).where(trades.c.id == trade_id))
+                flash("Trade updated." if action == "edit" else "Mistaken trade deleted.")
+        except ValueError as error:
+            flash(str(error))
+        return redirect(url_for("savings")), 303
+
+    @app.cli.command("init-db")
+    def init_db():
+        initialize(engine)
+        click.echo("Database schema initialized.")
+
+    @app.cli.command("refresh-prices")
+    def refresh_prices():
+        from prices import refresh
+        failures = refresh(engine)
+        if failures:
+            raise click.ClickException(f"{failures} quote refreshes failed; previous prices retained.")
+        click.echo("Quotes refreshed.")
+
+    @app.cli.command("import-tasks")
+    @click.argument("sqlite_path", type=click.Path(exists=True))
+    def import_tasks(sqlite_path):
+        """Import a consistent backup of the old SQLite task database; never delete it."""
+        with sqlite3.connect(f"file:{Path(sqlite_path).resolve()}?mode=ro", uri=True) as old:
+            rows = old.execute("SELECT day, task FROM completion").fetchall()
+        with engine.begin() as db:
+            lock_account(db, USERS[0])
+            for day, task in rows:
+                if not db.execute(select(completion).where(completion.c.day == day, completion.c.task == task)).first():
+                    db.execute(insert(completion).values(day=day, task=task))
+        click.echo("Task history imported.")
 
     return app

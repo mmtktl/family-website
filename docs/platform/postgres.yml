@@ -1,0 +1,26 @@
+# Requires a reviewed CloudNativePG Operator installation with OpenShift support.
+# Infrastructure-owned: never applied or deleted by the app deployment playbook.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: family-postgres
+  namespace: family
+spec:
+  instances: 1 # SNO: this is persistent, not highly available.
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: family
+      owner: family
+      secret:
+        name: family-postgres-login
+  storage:
+    storageClass: lvms-vg1
+    size: 5Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: '1'
+      memory: 1Gi

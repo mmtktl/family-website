@@ -1,0 +1,48 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: family-schema-
+  namespace: {{ family_namespace }}
+spec:
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 240
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        family.thekutlu.de/component: web
+    spec:
+      serviceAccountName: family-web
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: schema
+          image: {{ family_image | to_json }}
+          command: [python, -m, flask, --app, app, init-db]
+          volumeMounts:
+            - name: postgres-ca
+              mountPath: /etc/postgresql-ca
+              readOnly: true
+          envFrom:
+            - secretRef: {name: family-auth}
+          env:
+            - name: FAMILY_DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: family-database, key: FAMILY_DATABASE_URL}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+      volumes:
+        - name: postgres-ca
+          secret:
+            secretName: family-postgres-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
