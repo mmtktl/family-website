@@ -4,7 +4,7 @@ Private Flask website for **mmtktl** and **selisko**, deployed on OpenShift thro
 AAP 2.6. Password hashes and database credentials come from HashiCorp Vault via
 Vault Secrets Operator. PostgreSQL stores task history, trades and cached prices.
 
-- **Home / Daily tasks:** existing shared family checkmarks.
+- **Home:** the landing page, followed by Savings in navigation. The Daily tasks page has been retired; historical task records remain stored.
 - **Savings:** buy/sell trades, fractional shares, corrections and deletion of
   mistaken entries; remaining shares, average cost, realized and unrealized gains.
 - **Individual or combined view:** both users can view both portfolios; each can

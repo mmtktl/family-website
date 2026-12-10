@@ -57,18 +57,21 @@ class FamilyTests(unittest.TestCase):
         return self.post("/login", dict(csrf_token=self.csrf(), username=username, password=password or self.password))
 
     def test_home_and_tasks_require_login(self):
-        for path in ("/", "/tasks", "/savings"):
+        for path in ("/", "/savings"):
             response = self.get(path)
             self.assertEqual(response.status_code, 302)
             self.assertTrue(response.location.endswith("/login"))
 
-    def test_login_and_two_demo_tasks(self):
-        self.assertEqual(self.login().status_code, 302)
-        self.assertIn("Hello, world", self.get("/").get_data(as_text=True))
-        html = self.get("/tasks").get_data(as_text=True)
-        self.assertIn("Water the plants", html)
-        self.assertIn("Take a family walk", html)
-        self.assertEqual(html.count('class="task-row '), 2)
+    def test_home_navigation_and_removed_tasks(self):
+        response = self.login()
+        self.assertTrue(response.location.endswith('/'))
+        html = self.get('/').text
+        self.assertIn('Welcome home', html)
+        self.assertIn('Open savings dashboard', html)
+        self.assertNotIn('Daily tasks', html)
+        self.assertLess(html.index(' Home</a>'), html.index(' Savings</a>'))
+        self.assertEqual(self.get('/tasks').status_code, 404)
+        self.assertEqual(self.post('/tasks/plants/toggle', dict(csrf_token=self.csrf('/'))).status_code, 404)
 
     def test_bad_password_and_unicode_username_are_rejected(self):
         self.assertEqual(self.login("wrong-password").status_code, 401)
@@ -78,32 +81,13 @@ class FamilyTests(unittest.TestCase):
     def test_csrf_required_for_login_logout_and_task_changes(self):
         self.assertEqual(self.post("/login", dict(username="family", password=self.password)).status_code, 400)
         self.login()
-        for path in ("/logout", "/tasks/plants/toggle"):
+        for path in ("/logout", "/savings/trades"):
             self.assertEqual(self.post(path, {}).status_code, 400)
-        self.assertEqual(self.get("/tasks/plants/toggle").status_code, 405)
-
-    def test_toggle_is_persistent_and_can_be_undone(self):
-        self.login()
-        today = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
-        data = dict(csrf_token=self.csrf("/tasks"), day=today)
-        self.assertEqual(self.post("/tasks/plants/toggle", data).status_code, 302)
-        self.assertIn("1 of 2 done", self.get("/tasks").get_data(as_text=True))
-        other = create_app(self.config).test_client()
-        other.post("/login", data=dict(csrf_token=re.search(r'name="csrf_token" value="([^"]+)"', other.get("/login", base_url="https://localhost").text).group(1), username="mmtktl", password=self.password), base_url="https://localhost")
-        self.assertIn("1 of 2 done", other.get("/tasks", base_url="https://localhost").text)
-        self.post("/tasks/plants/toggle", data)
-        self.assertIn("0 of 2 done", self.get("/tasks").text)
-
-    def test_old_day_and_unknown_task_do_not_modify_today(self):
-        self.login()
-        token = self.csrf("/tasks")
-        self.assertEqual(self.post("/tasks/unknown/toggle", dict(csrf_token=token)).status_code, 404)
-        self.post("/tasks/plants/toggle", dict(csrf_token=token, day="2000-01-01"))
-        self.assertIn("0 of 2 done", self.get("/tasks").text)
+        self.assertEqual(self.get("/savings/trades").status_code, 405)
 
     def test_logout_clears_access(self):
         self.login()
-        self.post("/logout", dict(csrf_token=self.csrf("/tasks")))
+        self.post("/logout", dict(csrf_token=self.csrf("/")))
         self.assertEqual(self.get("/").status_code, 302)
 
     def test_brute_force_throttling(self):
@@ -147,7 +131,10 @@ class FamilyTests(unittest.TestCase):
             result = runner.invoke(args=['import-tasks', str(backup)])
             self.assertEqual(result.exit_code, 0, result.output)
         self.login()
-        self.assertIn('1 of 2 done', self.get('/tasks').text)
+        from sqlalchemy import select
+        from storage import completion
+        with self.app.extensions['database'].connect() as db:
+            self.assertEqual(db.execute(select(completion)).all(), [(today, 'plants')])
 
     def test_credentials_preserved_and_rotation_is_explicit(self):
         payload = dict(username="family", password=self.password)

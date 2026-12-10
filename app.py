@@ -21,12 +21,6 @@ from storage import USERS, make_engine, initialize, completion, trades, lock_acc
 from portfolio import parse_trade, ledger, dashboard, money
 
 
-TASKS = (
-    ("plants", "Water the plants", "A little care for our green friends.", "Home", "5 min"),
-    ("walk", "Take a family walk", "Twenty minutes outside, together.", "Together", "20 min"),
-)
-
-
 def create_app(test_config=None):
     app = Flask(__name__)
     app.config.from_mapping(
@@ -143,34 +137,11 @@ def create_app(test_config=None):
         return render_template("login.html", error=error), (401 if error else 200)
 
     def context():
-        today = datetime.now(timezone)
-        completed = set(database().execute(select(completion.c.task).where(completion.c.day == today.date().isoformat())).scalars())
-        return dict(today=today, tasks=TASKS, completed=completed, total=len(TASKS))
+        return dict(today=datetime.now(timezone))
 
     @app.get("/")
     def home():
         return render_template("home.html", active="home", **context())
-
-    @app.get("/tasks")
-    def tasks():
-        return render_template("tasks.html", active="tasks", **context())
-
-    @app.post("/tasks/<task_id>/toggle")
-    def toggle(task_id):
-        if task_id not in {task[0] for task in TASKS}:
-            abort(404)
-        # Reject a stale form after midnight rather than changing the wrong day.
-        day = datetime.now(timezone).date().isoformat()
-        if request.form.get("day") != day:
-            flash("It's a new day. Please try that task again.")
-            return redirect(url_for("tasks"))
-        with engine.begin() as db:
-            # Shared task checkmarks: serialize all toggles on one account row.
-            lock_account(db, USERS[0])
-            result = db.execute(delete(completion).where(completion.c.day == day, completion.c.task == task_id))
-            if result.rowcount == 0:
-                db.execute(insert(completion).values(day=day, task=task_id))
-        return redirect(url_for("tasks"))
 
     @app.post("/logout")
     def logout():
@@ -183,7 +154,6 @@ def create_app(test_config=None):
 
     @app.get("/healthz")
     def health():
-        database().execute(select(completion.c.task).limit(1))
         database().execute(select(trades.c.id).limit(1))
         return {"status": "ready"}
 
