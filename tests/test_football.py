@@ -5,8 +5,8 @@ from unittest.mock import patch
 import unittest
 from sqlalchemy import insert, select
 import test_app
-from football import LEAGUES, parse_event, parse_standings, refresh, team_summary, view, poll_league, daily_boundary
-from storage import football_cache
+from football import LEAGUES, parse_event, parse_standings, refresh, team_summary, view, poll_league, daily_boundary, request_refresh
+from storage import football_cache, football_refresh
 
 
 def event(id='1', day='2026-12-11T20:00Z', state='pre', home='1895', away='432', hs='0', aws='0', winner=None, name=None):
@@ -227,3 +227,51 @@ class FootballTests(unittest.TestCase):
         self.assertEqual(fetch.call_count, 3)
         self.assertEqual(data['teams_checked_at'], self.now.isoformat())
         self.assertEqual(data['fixtures_checked_at'], (self.now - timedelta(days=1)).isoformat())
+
+    def test_manual_refresh_is_authenticated_csrf_protected_and_queued_without_http(self):
+        self.assertEqual(self.post('/football/refresh', {}).status_code, 400)
+        self.login()
+        with patch('football.urlopen', side_effect=AssertionError('No web HTTP')):
+            response = self.post('/football/refresh', dict(csrf_token=self.csrf('/football/games'),
+                page='games', team='1895', tz='America/New_York'))
+        self.assertEqual(response.status_code, 303)
+        self.assertIn('team=1895', response.location)
+        self.assertIn('tz=America/New_York', response.location)
+        with self.engine.connect() as db:
+            queued = db.execute(select(football_refresh)).mappings().one()
+        self.assertEqual(queued['state'], 'queued')
+        self.assertIn('Refresh queued', self.get('/football/games').text)
+        with self.engine.begin() as db:
+            message = request_refresh(db, 'selisko', datetime.now(timezone.utc))
+        self.assertIn('already', message)
+
+    def test_manual_refresh_forces_current_fixtures_and_tables_and_completes(self):
+        data = self.fresh()
+        with self.engine.begin() as db:
+            for league in LEAGUES:
+                db.execute(insert(football_cache).values(league=league, payload=json.dumps(data), checked_at=self.now.isoformat()))
+        with self.engine.begin() as db:
+            request_refresh(db, 'mmtktl', self.now)
+        calls = []
+        def fetch(path, **params):
+            calls.append(path)
+            return {'events': []} if path.endswith('/scoreboard') else {'children': []}
+        self.assertEqual(refresh(self.engine, self.now, fetch), 0)
+        self.assertEqual(len(calls), 18)  # 2 fixture-year requests + table, for six leagues.
+        self.assertFalse(any(path.endswith('/teams') for path in calls))
+        with self.engine.connect() as db:
+            self.assertEqual(db.execute(select(football_refresh.c.state)).scalar_one(), 'complete')
+        with self.engine.begin() as db:
+            self.assertIn('five minutes', request_refresh(db, 'selisko', self.now + timedelta(minutes=4)))
+        with self.engine.begin() as db:
+            self.assertIn('queued', request_refresh(db, 'selisko', self.now + timedelta(minutes=5)))
+
+    def test_manual_refresh_failure_preserves_cache_and_reports_failure(self):
+        self.seed([event()])
+        with self.engine.begin() as db:
+            request_refresh(db, 'mmtktl', self.now)
+        self.assertEqual(refresh(self.engine, self.now, unittest.mock.Mock(side_effect=ValueError('offline'))), 6)
+        with self.engine.connect() as db:
+            self.assertEqual(db.execute(select(football_refresh.c.state)).scalar_one(), 'failed')
+            row = db.execute(select(football_cache).where(football_cache.c.league == 'tur.1')).mappings().one()
+        self.assertEqual(len(json.loads(row['payload'])['events']), 1)

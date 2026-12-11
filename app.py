@@ -172,6 +172,18 @@ def create_app(test_config=None):
     def football():
         return redirect(url_for('football_page', page='today'))
 
+    @app.post('/football/refresh')
+    def football_manual_refresh():
+        from football import request_refresh
+        with engine.begin() as db:
+            message = request_refresh(db, session['username'], datetime.now(ZoneInfo('UTC')))
+        flash(message)
+        page = request.form.get('page', 'today')
+        if page not in {'today', 'games', 'table'}:
+            page = 'today'
+        params = {key: request.form[key] for key in ('league', 'team', 'day', 'tz') if request.form.get(key)}
+        return redirect(url_for('football_page', page=page, **params)), 303
+
     @app.url_defaults
     def football_zone_links(endpoint, values):
         if endpoint == 'football_page' and g.get('football_zone'):

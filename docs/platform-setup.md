@@ -250,14 +250,20 @@ invented when ESPN returns no fixtures; failed refreshes preserve the last cache
 Both worker CronJobs have independent concurrency locks and deadlines. Include
 the football cache in normal PostgreSQL backups; it can also be rebuilt from ESPN.
 
-The football CronJob now ticks every 30 minutes in `Europe/Berlin`. Each tick
+The football CronJob now ticks every five minutes in `Europe/Berlin`. Each tick
 checks persisted due times: fixtures/tables daily at 06:00 Berlin time, team
 metadata weekly, and grouped final-score checks from 2½ hours after kickoff
 (four attempts maximum, 30 minutes apart). No due work means no ESPN calls.
 Failures retain cached data, with bounded retries; daily corrections catch
 unresolved results. A manually created Job also respects this policy. Price
 polling remains every 15 minutes. Redeploy to apply the revised football schedule;
-no database column migration or new secrets are needed.
+no database column migration or new secrets are needed. The additive
+`football_refresh` table is created by the existing schema job. The Football UI's
+manual refresh button queues one shared request for the next worker check,
+normally within five minutes. It refreshes fixtures/tables on demand with a
+five-minute shared cooldown. Status is visible after reloading the page. A queued
+manual request bypasses fixture/table due times and their backoff; team metadata
+remains weekly. No web-pod egress or Kubernetes API RBAC changes are required.
 
 Football kickoff times and Today grouping follow the browser/device IANA
 timezone. JavaScript performs on-device detection and same-origin navigation;

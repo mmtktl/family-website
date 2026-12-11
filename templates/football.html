@@ -22,6 +22,18 @@
 <p class="page-description">Our teams. The next whistle. Every result.</p>
 <p class="football-timezone">Match times · {{ football_zone }} <span>(device timezone)</span></p>
 <noscript><p class="football-data-notice">Automatic timezone detection requires JavaScript. Times currently use {{ football_zone }}.</p></noscript>
+<div class="football-refresh">
+  <form method="post" action="{{ url_for('football_manual_refresh') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="page" value="{{ page }}">
+    <input type="hidden" name="tz" value="{{ football_zone }}">
+    {% if league %}<input type="hidden" name="league" value="{{ league }}">{% endif %}
+    {% if team_id %}<input type="hidden" name="team" value="{{ team_id }}">{% endif %}
+    <input type="hidden" name="day" value="{{ selected_day.isoformat() }}">
+    <button class="button" {% if manual_status.disabled %}disabled{% endif %}>{{ 'Refresh queued' if manual_status.state == 'queued' else 'Refreshing…' if manual_status.state == 'running' else 'Refresh football data' }}</button>
+  </form>
+  <p role="status">{% if manual_status.state == 'queued' %}Queued for the next worker check, within five minutes. Reload to check progress.{% elif manual_status.state == 'running' %}Refreshing all competitions. Reload shortly to see the result.{% elif manual_status.state == 'failed' %}The last manual refresh had errors. Saved data is retained.{% elif manual_status.state == 'complete' and manual_status.finished %}Last manual refresh completed {{ manual_status.finished.astimezone(today.tzinfo).strftime('%d %b, %H:%M %Z') }}.{% else %}Refresh fixtures and tables for all six competitions. Requests are processed within five minutes.{% endif %} One request per five minutes, shared by both users.</p>
+</div>
 <nav class="football-tabs" aria-label="Football pages">{% for tab in ['today', 'games', 'table'] %}<a href="{{ url_for('football_page', page=tab) }}" class="{{ 'selected' if page == tab }}" {% if page == tab %}aria-current="page"{% endif %}>{{ tab|capitalize }}</a>{% endfor %}</nav>
 <nav class="league-chips" aria-label="Quick league filters">
 {% if page == 'today' %}<a class="league-chip {{ 'selected' if not league }}" href="{{ url_for('football_page', page=page) }}">All leagues</a>{% endif %}

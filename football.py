@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from sqlalchemy import select, insert, update, text
-from storage import football_cache
+from storage import football_cache, football_refresh, lock_account, USERS
 
 LEAGUES = {
     'tur.1': 'Turkish Süper Lig', 'eng.1': 'Premier League',
@@ -101,11 +101,16 @@ def collect_events(payload, league):
     return [parse_event(event, league) for event in payload['events']]
 
 
-def poll_league(league, old, now, fetch):
+def poll_league(league, old, now, fetch, force=False):
     """One scheduler tick; no HTTP unless a component or final result is due."""
     data = dict(old)
     events = {m['id']: m for m in old.get('events', [])}
     retry = dict(old.get('refresh_attempts', {}))
+    if force:
+        # Manual requests bypass daily fixture/table due times and their backoff;
+        # the shared request cooldown still limits manual upstream traffic.
+        for key in ('fixtures', 'standings'):
+            retry.pop(key, None)
     checks = dict(old.get('result_checks', {}))
     errors = []
     attempted = False
@@ -156,7 +161,7 @@ def poll_league(league, old, now, fetch):
     team_stamp = instant(data.get('teams_checked_at'))
     component('teams', not team_stamp or now - team_stamp >= timedelta(days=7), teams)
     fixture_stamp = instant(data.get('fixtures_checked_at'))
-    component('fixtures', not fixture_stamp or fixture_stamp < boundary, fixtures)
+    component('fixtures', force or not fixture_stamp or fixture_stamp < boundary, fixtures)
 
     due = {}
     for match in events.values():
@@ -202,7 +207,7 @@ def poll_league(league, old, now, fetch):
             errors.append('results')
 
     table_stamp = instant(data.get('standings_checked_at'))
-    component('standings', not table_stamp or table_stamp < boundary or data.get('standings_pending'), standings)
+    component('standings', force or not table_stamp or table_stamp < boundary or data.get('standings_pending'), standings)
     # Expire retry bookkeeping, and keep only the adjacent-year event window.
     data['events'] = [m for m in events.values() if now.year-1 <= instant(m['date']).year <= now.year+1]
     data['result_checks'] = {key: value for key, value in checks.items()
@@ -218,6 +223,8 @@ def poll_league(league, old, now, fetch):
 def refresh(engine, now=None, fetch=espn):
     now = now or datetime.now(timezone.utc)
     failures = 0
+    manual = False
+    finished = False
     with engine.connect() as lock:
         if engine.dialect.name == 'postgresql':
             acquired = lock.execute(text('SELECT pg_try_advisory_lock(72841952)')).scalar()
@@ -225,12 +232,18 @@ def refresh(engine, now=None, fetch=espn):
             if not acquired:
                 return 0
         try:
+            with engine.begin() as db:
+                lock_account(db, USERS[0])
+                pending = db.execute(select(football_refresh).where(football_refresh.c.id == 1)).mappings().first()
+                manual = bool(pending and pending['state'] in {'queued', 'running'})
+                if manual:
+                    db.execute(update(football_refresh).where(football_refresh.c.id == 1).values(state='running'))
             with engine.connect() as db:
                 saved = {r['league']: dict(r) for r in db.execute(select(football_cache)).mappings()}
             def load(league):
                 row = saved.get(league, {})
                 old = json.loads(row['payload']) if row.get('payload') else {}
-                return league, poll_league(league, old, now, fetch)
+                return league, poll_league(league, old, now, fetch, force=manual)
             with ThreadPoolExecutor(max_workers=3) as pool:
                 for league, (payload, attempted, failed) in pool.map(load, LEAGUES):
                     if not attempted:
@@ -245,11 +258,30 @@ def refresh(engine, now=None, fetch=espn):
                             db.execute(update(football_cache).where(football_cache.c.league == league).values(**values))
                         else:
                             db.execute(insert(football_cache).values(league=league, **values))
+            finished = True
         finally:
+            if manual:
+                with engine.begin() as db:
+                    db.execute(update(football_refresh).where(football_refresh.c.id == 1).values(
+                        state='complete' if finished and not failures else 'failed',
+                        finished_at=datetime.now(timezone.utc).isoformat()))
             if engine.dialect.name == 'postgresql':
                 lock.execute(text('SELECT pg_advisory_unlock(72841952)'))
                 lock.commit()
     return failures
+
+
+def request_refresh(db, owner, now):
+    """Called in a transaction. No provider requests occur in the web process."""
+    lock_account(db, USERS[0])
+    pending = db.execute(select(football_refresh).where(football_refresh.c.id == 1)).mappings().one()
+    if pending['state'] in {'queued', 'running'}:
+        return 'A football refresh is already queued or running.'
+    if pending['requested_at'] and now - instant(pending['requested_at']) < timedelta(minutes=5):
+        return 'Please wait five minutes between manual football refreshes.'
+    db.execute(update(football_refresh).where(football_refresh.c.id == 1).values(
+        state='queued', requested_at=now.isoformat(), requested_by=owner, finished_at=None))
+    return 'Football refresh queued. The background worker checks within five minutes; reload to see the result.'
 
 
 def view(db, zone, now=None):
@@ -277,7 +309,12 @@ def view(db, zone, now=None):
     for league, name in LEAGUES.items():
         if not any(s['league'] == league for s in cache_status):
             cache_status.append(dict(league=league, name=name, checked=None, stale=True, error=None, results_checked=None, standings_checked=None))
-    return dict(datasets=datasets, team_options=sorted(teams.values(), key=lambda t:t['name'].casefold()),
+    pending = db.execute(select(football_refresh).where(football_refresh.c.id == 1)).mappings().one()
+    manual_status = dict(pending)
+    manual_status['disabled'] = (pending['state'] in {'queued', 'running'} or bool(
+        pending['requested_at'] and now - instant(pending['requested_at']) < timedelta(minutes=5)))
+    manual_status['finished'] = instant(pending['finished_at'])
+    return dict(manual_status=manual_status, datasets=datasets, team_options=sorted(teams.values(), key=lambda t:t['name'].casefold()),
                 teams=teams, matches=sorted(matches.values(), key=lambda m:(m['kickoff'], m['id'])),
                 cache_status=cache_status)
 

@@ -69,7 +69,7 @@ class DeploymentTests(unittest.TestCase):
 
     def test_football_refresh_has_worker_egress_and_schedule(self):
         cron = next(r for r in self.resources if r['kind'] == 'CronJob' and r['metadata']['name'] == 'family-football')
-        self.assertEqual(cron['spec']['schedule'], '*/30 * * * *')
+        self.assertEqual(cron['spec']['schedule'], '*/5 * * * *')
         self.assertEqual(cron['spec']['timeZone'], 'Europe/Berlin')
         self.assertEqual(cron['spec']['concurrencyPolicy'], 'Forbid')
         pod = cron['spec']['jobTemplate']['spec']['template']['spec']

@@ -110,7 +110,7 @@ instance on SNO is not highly available.
 Football uses ESPN's public, undocumented JSON feeds without an API key. These
 feeds can change or become unavailable. Fixtures, teams and standings are stored
 in the additive `football_cache` table. `CronJob/family-football` wakes every
-30 minutes (`family_football_schedule` in [config.yml](config.yml)) and reads
+five minutes (`family_football_schedule` in [config.yml](config.yml)) and reads
 persisted due times before making any HTTP requests:
 
 | Data | Polling policy |
@@ -129,6 +129,15 @@ Failed daily/weekly component requests retry at most three times per Berlin day,
 at least an hour apart. Cached data is preserved independently per component.
 Idle scheduler ticks make **zero** ESPN requests. The price schedule is unchanged.
 
+Each Football page has a **Refresh football data** button. It writes one shared
+request to the additive `football_refresh` table; the next worker check (normally
+within five minutes) refreshes fixtures and standings for all six competitions,
+even when the daily refresh is not due. Team metadata keeps its weekly policy.
+Only one request can be queued/running at a time, and both users share a five-minute
+cooldown. The page shows queued/running/completed/failed status; reload to see
+progress and refreshed data. Login and CSRF protection apply. The web pod still
+makes no ESPN requests and needs no Kubernetes API credentials.
+
 The normal AAP deployment initializes the table and applies the CronJob.
 No additional Vault secrets, Python packages or app-pod internet access are needed.
 The existing worker network policy now permits both price and football jobs;
@@ -146,7 +155,10 @@ oc -n family create job --from=cronjob/family-football family-football-initial
 For subsequent manual refreshes choose a new Job name. For local execution with
 the app environment configured, run `python -m flask --app app refresh-football`.
 Both invocations respect due times and retry limits; they do not force a refresh
-of already current data. An empty cache is initialized immediately on the first run.
+of already current data unless a manual request is queued. An empty cache is
+initialized immediately on the first run. A worker interrupted during a manual
+refresh resumes that request on a subsequent run; its advisory lock prevents
+overlapping workers. The usual schema job creates the queue table on redeployment.
 The page displays component failure warnings and flags fixture snapshots older
 than 26 hours. It shows separate fixture, final-result-check and table timestamps.
 Scores are final results, not live updates: reload for the latest saved data.
