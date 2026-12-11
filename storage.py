@@ -25,6 +25,9 @@ quotes = Table("quote", metadata,
     Column("currency", String(3)), Column("price", Numeric(24, 8)),
     Column("market_time", String(32)), Column("checked_at", String(32)),
     Column("attempted_at", String(32)), Column("error", String(160)))
+instruments = Table("instrument", metadata,
+    Column("ticker", String(24), primary_key=True),
+    Column("name", String(256), nullable=False))
 
 
 def make_engine(url):

@@ -7,7 +7,7 @@ from sqlalchemy import insert, select
 import unittest
 import test_app
 from storage import trades, quotes
-from portfolio import dashboard
+from portfolio import dashboard, money, allocation
 from prices import refresh, yahoo_quote
 
 
@@ -120,3 +120,96 @@ class SavingsTests(unittest.TestCase):
 
     def test_savings_mutations_require_csrf(self):
         self.assertEqual(self.post('/savings/trades', {}).status_code, 400)
+
+    def test_pie_aggregates_stocks_and_separates_currencies(self):
+        def position(ticker, currency, value, quantity=1):
+            return dict(ticker=ticker, currency=currency, value=Decimal(value), quantity=quantity, name=ticker)
+        positions = [position('AAPL', 'USD', '100'), position('AAPL', 'USD', '200'),
+                     position('MSFT', 'USD', '100'), position('SAP.DE', 'EUR', '900'),
+                     position('CLOSED', 'USD', '0', quantity=0)]
+        slices = allocation(positions, 'USD')
+        self.assertEqual([(s['ticker'], s['percent']) for s in slices], [('AAPL', 75), ('MSFT', 25)])
+        self.assertEqual(slices[0]['value'], 300)
+        self.assertTrue(all(not s['full'] for s in slices))
+        self.assertTrue(all('nan' not in s['path'].lower() for s in slices))
+        self.assertTrue(allocation(positions, 'EUR')[0]['full'])
+        self.assertEqual(allocation(positions, 'GBP'), [])
+
+    def test_pie_renders_hover_details_and_waits_for_missing_quotes(self):
+        self.trade()
+        self.assertEqual(self.state()['summaries']['USD']['allocation'], [])
+        def good(_ticker):
+            return dict(price=Decimal('120'), currency='USD', name='Apple Inc.',
+                        market_time=datetime.now(timezone.utc).isoformat())
+        refresh(self.engine, good)
+        html = self.get('/savings').text
+        self.assertIn('class="portfolio-pie"', html)
+        self.assertIn('<circle cx="150" cy="150" r="138"', html)
+        self.assertIn('Apple Inc.: $1,200.00 (100.00%)', html)
+        self.assertIn('class="pie-tooltip"', html)
+        self.assertIn("script-src 'none'", self.get('/savings').headers['Content-Security-Policy'])
+        self.trade(ticker='MISSING')
+        self.assertNotIn('class="portfolio-pie"', self.get('/savings').text)
+
+    def test_currency_return_percentages_are_cost_weighted(self):
+        self.trade(quantity='10', price='100')
+        self.trade(ticker='MSFT', quantity='10', price='900')
+        def good(ticker):
+            return dict(price=Decimal('200' if ticker == 'AAPL' else '900'), currency='USD',
+                        market_time=datetime.now(timezone.utc).isoformat())
+        refresh(self.engine, good)
+        total = self.state()['summaries']['USD']
+        self.assertEqual(total['unrealized_percent'], 10)  # Not the unweighted 50%.
+        self.assertIsNone(total['realized_percent'])
+        self.trade(side='sell', quantity='5', price='120', day='2025-01-02')
+        total = self.state()['summaries']['USD']
+        self.assertEqual(total['realized_percent'], 20)
+        self.assertEqual(total['unrealized_percent'], Decimal(500) / 9500 * 100)
+        html = self.get('/savings').text
+        self.assertIn('+5.26%', html)
+        self.assertIn('+20.00%', html)
+        self.trade(ticker='UNKNOWN', currency='USD')
+        self.assertIsNone(self.state()['summaries']['USD']['unrealized_percent'])
+
+    def test_closed_losing_position_return(self):
+        self.trade()
+        self.trade(side='sell', quantity='10', price='80', day='2025-01-02')
+        total = self.state()['summaries']['USD']
+        self.assertIsNone(total['unrealized_percent'])
+        self.assertEqual(total['realized_percent'], -20)
+
+    def test_money_preserves_precision_signs_and_currency(self):
+        self.assertEqual(money(Decimal('21719.06'), 'USD'), '$21,719.06')
+        self.assertEqual(money(Decimal('-21719.06'), 'EUR', signed=True), '-€21,719.06')
+        self.assertEqual(money(Decimal('1234.5'), 'GBP', signed=True), '+£1,234.50')
+        self.assertEqual(money(Decimal('1234.5'), 'SEK'), 'SEK 1,234.50')
+        self.assertEqual(money(Decimal('999999999999999999.99'), 'USD'), '$999,999,999,999,999,999.99')
+        self.assertEqual(money(Decimal('-0.001'), 'USD', signed=True), '$0.00')
+
+    def test_dashboard_formats_prices_and_retains_escaped_stock_name(self):
+        self.trade(quantity='1', price='21719.06')
+        name = 'Example <Growth> & Global Holdings ' * 4
+        def good(_ticker):
+            return dict(price=Decimal('23000'), currency='USD', name=name,
+                        market_time=datetime.now(timezone.utc).isoformat())
+        refresh(self.engine, good)
+        html = self.get('/savings').text
+        self.assertIn('$21,719.06', html)
+        self.assertIn('$23,000.0000', html)
+        self.assertIn('+$1,280.94', html)
+        self.assertIn('Example &lt;Growth&gt; &amp; Global Holdings', html)
+        self.assertIn('class="stock-name" tabindex="0" title=', html)
+        def bad(_ticker):
+            raise ValueError('offline')
+        refresh(self.engine, bad)
+        self.assertEqual(self.state()['positions'][0]['name'], name)
+
+    def test_yahoo_extracts_name_with_short_name_fallback(self):
+        meta = dict(symbol='AAPL', regularMarketPrice=123, currency='USD',
+                    regularMarketTime=1735812000, longName=' Apple   Inc. ', shortName='Apple')
+        with patch('prices.urlopen') as request:
+            for expected in ('Apple Inc.', 'Apple', None):
+                payload = {'chart': {'result': [{'meta': meta}], 'error': None}}
+                request.return_value.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+                self.assertEqual(yahoo_quote('AAPL')['name'], expected)
+                meta.pop('longName' if expected == 'Apple Inc.' else 'shortName', None)

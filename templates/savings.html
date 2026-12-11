@@ -15,19 +15,55 @@
 <form method="get" class="portfolio-filter"><label for="user">Portfolio</label><select id="user" name="user"><option value="all">Combined</option>{% for user in users %}<option value="{{ user }}" {% if selected_user == user %}selected{% endif %}>{{ user }}</option>{% endfor %}</select><button class="button">Show portfolio</button></form>
 {% for currency, summary in summaries.items() %}
 <section class="card portfolio-summary" aria-label="{{ currency }} summary"><h2>{{ currency }} · {{ 'Both of us' if selected_user == 'all' else selected_user }}</h2>
-<div class="metrics"><div><small>Remaining purchase cost</small><strong>{{ summary.cost|decimal('.2f') }}</strong></div><div><small>Market value{{ ' (partial)' if summary.missing }}</small><strong>{{ summary.value|decimal('.2f') if not summary.missing else 'Incomplete' }}</strong></div><div><small>Unrealized gain / loss</small><strong class="{{ 'gain' if summary.unrealized >= 0 else 'loss' }}">{{ summary.unrealized|decimal('+.2f') if not summary.missing else 'Incomplete' }}</strong></div><div><small>Realized gain / loss</small><strong class="{{ 'gain' if summary.realized >= 0 else 'loss' }}">{{ summary.realized|decimal('+.2f') }}</strong></div></div>
+<div class="metrics">
+  <div><small>Remaining purchase cost</small><strong>{{ summary.cost|money(currency) }}</strong></div>
+  <div><small>Market value{{ ' (partial)' if summary.missing }}</small><strong>{{ summary.value|money(currency) if not summary.missing else 'Incomplete' }}</strong></div>
+  <div><small>Unrealized gain / loss</small><strong class="{{ 'gain' if summary.unrealized >= 0 else 'loss' }}">{{ summary.unrealized|money(currency, signed=true) if not summary.missing else 'Incomplete' }}</strong>
+    <span class="return-percent {{ 'gain' if summary.unrealized >= 0 else 'loss' }}" title="Gain or loss divided by the purchase cost of current holdings">{{ summary.unrealized_percent|decimal('+.2f') ~ '%' if summary.unrealized_percent is not none else '—' }}</span>
+  </div>
+  <div><small>Realized gain / loss</small><strong class="{{ 'gain' if summary.realized >= 0 else 'loss' }}">{{ summary.realized|money(currency, signed=true) }}</strong>
+    <span class="return-percent {{ 'gain' if summary.realized >= 0 else 'loss' }}" title="Realized gain or loss divided by the purchase cost of shares sold">{{ summary.realized_percent|decimal('+.2f') ~ '%' if summary.realized_percent is not none else '—' }}</span>
+  </div>
+</div>
 {% if summary.missing %}<p role="status">{{ summary.missing }} open position(s) have no matching price. Totals are incomplete; check ticker and currency.</p>{% endif %}
 {% if summary.stale %}<p role="status">{{ summary.stale }} position(s) use a cached price whose refresh failed or is overdue.</p>{% endif %}
+<div class="allocation-section">
+  <h3>Portfolio allocation · {{ currency }}</h3>
+  <p class="quiet-note">By current market value. Hover, tap or focus a slice to see the stock and its share of this portfolio.</p>
+  {% if summary.allocation %}
+  <div class="allocation-layout">
+    <div class="portfolio-pie" role="group" aria-label="{{ currency }} portfolio allocation">
+      {% for stock in summary.allocation %}
+      <div class="pie-piece">
+        <svg class="pie-slice" viewBox="0 0 300 300" aria-label="{{ stock.ticker }} allocation">
+          {% set label = stock.ticker ~ (' · ' ~ stock.name if stock.name else '') ~ ': ' ~ (stock.value|money(currency)) ~ ' (' ~ (stock.percent|decimal('.2f')) ~ '%)' %}
+          {% if stock.full %}
+          <circle cx="150" cy="150" r="138" fill="{{ stock.color }}" tabindex="0" role="img" aria-label="{{ label }}"><title>{{ label }}</title></circle>
+          {% else %}
+          <path d="{{ stock.path }}" fill="{{ stock.color }}" tabindex="0" role="img" aria-label="{{ label }}"><title>{{ label }}</title></path>
+          {% endif %}
+        </svg>
+        <div class="pie-tooltip" aria-hidden="true"><strong>{{ stock.ticker }}</strong>{% if stock.name %}<span>{{ stock.name }}</span>{% endif %}<span>{{ stock.value|money(currency) }} · {{ stock.percent|decimal('.2f') }}%</span></div>
+      </div>
+      {% endfor %}
+    </div>
+    <ul class="allocation-legend" aria-label="{{ currency }} stock allocation values">
+      {% for stock in summary.allocation %}<li><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="{{ stock.color }}"/></svg><div><strong>{{ stock.ticker }}</strong>{% if stock.name %}<span class="legend-name" title="{{ stock.name }}">{{ stock.name }}</span>{% endif %}</div><div class="legend-value">{{ stock.percent|decimal('.2f') }}%<small>{{ stock.value|money(currency) }}</small></div></li>{% endfor %}
+    </ul>
+  </div>
+  {% elif summary.missing %}<p class="quiet-note">Allocation will appear when all open holdings have a matching price.</p>
+  {% else %}<p class="quiet-note">Add an open holding to see your portfolio allocation.</p>{% endif %}
+</div>
 </section>
 {% else %}<section class="card"><h2>A little beginning.</h2><p>No trades in this portfolio yet. Add your first purchase below.</p></section>{% endfor %}
 <section class="card portfolio-section"><h2>Holdings & performance</h2><p>Prices checked every 15 minutes. Market timestamps can be older when an exchange is closed or quotes are delayed. Reload this page to see updates.</p>
-<div class="table-scroll"><table><caption>Positions by owner and currency, including closed positions</caption><thead><tr><th>Owner / ticker</th><th>Shares</th><th>Average cost</th><th>Latest price</th><th>Value</th><th>Unrealized</th><th>Realized</th><th>Price status</th></tr></thead><tbody>
-{% for p in positions %}<tr><td><strong>{{ p.ticker }}</strong><small>{{ p.owner }} · {{ p.currency }}</small></td><td>{{ p.quantity|shares if p.quantity else 'Closed' }}</td><td>{{ p.average|decimal('.4f') }}</td><td>{{ '%.4f'|format(p.quote.price) if p.quote and p.quote.price is not none and p.quote.currency == p.currency else 'Unavailable' }}</td><td>{{ p.value|decimal('.2f') if p.value is not none else '—' }}</td><td class="{{ 'gain' if p.unrealized is not none and p.unrealized >= 0 else 'loss' }}">{% if p.unrealized is not none %}{{ p.unrealized|decimal('+.2f') }}<small>{{ p.percent|decimal('+.2f') }}%</small>{% else %}—{% endif %}</td><td class="{{ 'gain' if p.realized >= 0 else 'loss' }}">{{ p.realized|decimal('+.2f') }}</td><td>{% if p.quote %}{% if p.quote.currency and p.quote.currency != p.currency %}Currency mismatch: {{ p.quote.currency }}{% elif p.quote.error %}Refresh failed{% elif p.stale %}Refresh overdue{% else %}Cached quote{% endif %}<small>Market: {{ p.quote.market_time or 'Unavailable' }}</small><small>Checked: {{ p.quote.checked_at or 'Never' }}</small>{% else %}Awaiting first refresh{% endif %}</td></tr>
+<div class="table-scroll"><table><caption>Positions by owner and currency, including closed positions</caption><thead><tr><th>Stock / owner</th><th>Shares</th><th>Average cost</th><th>Latest price</th><th>Value</th><th>Unrealized</th><th>Realized</th><th>Price status</th></tr></thead><tbody>
+{% for p in positions %}<tr><td class="holding-identity"><strong>{{ p.ticker }}</strong>{% if p.name %}<span class="stock-name" tabindex="0" title="{{ p.name }}">{{ p.name }}</span>{% else %}<span class="stock-name stock-name-pending">Name awaiting refresh</span>{% endif %}<small>{{ p.owner }} · {{ p.currency }}</small></td><td>{{ p.quantity|shares if p.quantity else 'Closed' }}</td><td>{{ p.average|money(p.currency, places=4) }}</td><td>{{ p.quote.price|money(p.currency, places=4) if p.quote and p.quote.price is not none and p.quote.currency == p.currency else 'Unavailable' }}</td><td>{{ p.value|money(p.currency) if p.value is not none else '—' }}</td><td class="{{ 'gain' if p.unrealized is not none and p.unrealized >= 0 else 'loss' }}">{% if p.unrealized is not none %}{{ p.unrealized|money(p.currency, signed=true) }}<small>{{ p.percent|decimal('+.2f') }}%</small>{% else %}—{% endif %}</td><td class="{{ 'gain' if p.realized >= 0 else 'loss' }}">{{ p.realized|money(p.currency, signed=true) }}</td><td>{% if p.quote %}{% if p.quote.currency and p.quote.currency != p.currency %}Currency mismatch: {{ p.quote.currency }}{% elif p.quote.error %}Refresh failed{% elif p.stale %}Refresh overdue{% else %}Cached quote{% endif %}<small>Market: {{ p.quote.market_time or 'Unavailable' }}</small><small>Checked: {{ p.quote.checked_at or 'Never' }}</small>{% else %}Awaiting first refresh{% endif %}</td></tr>
 {% else %}<tr><td colspan="8">No positions to show.</td></tr>{% endfor %}
 </tbody></table></div></section>
 <section class="card portfolio-section"><h2>Add a trade for {{ session.username }}</h2><p>Buying adds shares. Selling removes shares and records a realized gain or loss. Enter prices in the selected currency (GBP, not pence).</p><form method="post" action="{{ url_for('add_trade') }}" class="trade-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="trade_id" value="{{ trade_id }}">{{ trade_fields() }}<button class="button">Save trade</button></form></section>
 <section class="card portfolio-section"><h2>Trade history</h2><p>Correct or delete your mistaken entries here. Deleting a purchase is blocked if a later sale would exceed your holdings.</p>
-{% for trade in trades %}<details class="trade-history"><summary>{{ trade.day }} · {{ trade.owner }} · {{ trade.side|capitalize }} {{ trade.quantity }} {{ trade.ticker }} @ {{ trade.price }} {{ trade.currency }}</summary>{% if trade.owner == session.username %}
+{% for trade in trades %}<details class="trade-history"><summary>{{ trade.day }} · {{ trade.owner }} · {{ trade.side|capitalize }} {{ trade.quantity }} {{ trade.ticker }} @ {{ trade.price|money(trade.currency, places=4) }}</summary>{% if trade.owner == session.username %}
 <form method="post" action="{{ url_for('change_trade', trade_id=trade.id, action='edit') }}" class="trade-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ trade.revision }}">{{ trade_fields(trade) }}<button class="button">Save correction</button></form>
 <form method="post" action="{{ url_for('change_trade', trade_id=trade.id, action='delete') }}" class="delete-trade"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ trade.revision }}"><label><input type="checkbox" name="confirm" value="yes" required> This is a mistaken entry, not a sale</label><button class="button danger">Delete trade</button></form>
 {% else %}<p>Only {{ trade.owner }} can change this trade.</p>{% endif %}</details>{% else %}<p>No trades yet.</p>{% endfor %}</section>

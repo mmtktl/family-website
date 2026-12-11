@@ -2,14 +2,14 @@
 {% block title %}Home · Our family{% endblock %}
 {% block content %}
 <p class="eyebrow">HOME SWEET HOME</p>
-<h1>Hello, world<span class="accent">.</span></h1>
+<h1>Welcome home<span class="accent">.</span></h1>
 <p class="page-description">Welcome to our family’s little place on the internet.</p>
 <section class="welcome-card" aria-labelledby="welcome-title">
-  <div class="welcome-copy"><span class="pill">A SPACE FOR US</span><h2 id="welcome-title">Small moments.<br>Stronger together.</h2><p>A place to share the everyday, lend a hand, and make a little time for each other.</p><a class="button light" href="{{ url_for('tasks') }}">See our daily tasks</a></div>
+  <div class="welcome-copy"><span class="pill">A SPACE FOR US</span><h2 id="welcome-title">Small moments.<br>Stronger together.</h2><p>A place to share the everyday, lend a hand, and make a little time for each other.</p><a class="button light" href="{{ url_for('savings') }}">View our savings</a></div>
   <div class="house-art" aria-hidden="true"><div class="sun"></div><div class="hill hill-back"></div><div class="tree"><span></span></div><div class="house"><div class="roof"></div><div class="window"></div><div class="door"></div></div><div class="hill hill-front"></div><span class="art-caption">Good things grow here.</span></div>
 </section>
 <section class="below-grid">
-  <div class="card"><p class="eyebrow">ONE DAY AT A TIME</p><h2>A little teamwork goes a long way.</h2><p>Two small things to do today. Check them off together, and start fresh tomorrow.</p><a class="text-link" href="{{ url_for('tasks') }}">Open daily tasks</a></div>
-  <div class="card progress-card"><p class="eyebrow">TODAY’S LITTLE WINS</p><div class="progress-number">{{ completed|length }}<span> / {{ total }}</span></div><p>daily tasks completed</p><progress value="{{ completed|length }}" max="{{ total }}">{{ completed|length }} of {{ total }}</progress><small>Every little bit counts.</small></div>
+  <div class="card"><p class="eyebrow">OUR SHARED FUTURE</p><h2>See how our savings are growing.</h2><p>Keep track of investments, record purchases and sales, and explore our individual or combined portfolios.</p><a class="text-link" href="{{ url_for('savings') }}">Open savings dashboard</a></div>
+  <div class="card"><p class="eyebrow">YOUR FAMILY SPACE</p><h2>Welcome, {{ session.username }}.</h2><p>A private place to plan together and keep the things that matter close.</p></div>
 </section>
 {% endblock %}

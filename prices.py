@@ -6,7 +6,7 @@ import re
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 from sqlalchemy import select, insert, update, text
-from storage import trades, quotes
+from storage import trades, quotes, instruments
 
 
 def yahoo_quote(ticker):
@@ -31,7 +31,9 @@ def yahoo_quote(ticker):
     market = datetime.fromtimestamp(meta["regularMarketTime"], timezone.utc)
     if market > datetime.now(timezone.utc) + timedelta(minutes=5):
         raise ValueError("Invalid market timestamp")
-    return dict(price=price, currency=currency, market_time=market.isoformat())
+    name = meta.get('longName') or meta.get('shortName')
+    name = ' '.join(name.split())[:256] if isinstance(name, str) else None
+    return dict(price=price, currency=currency, market_time=market.isoformat(), name=name)
 
 
 def refresh(engine, fetch=yahoo_quote):
@@ -48,13 +50,20 @@ def refresh(engine, fetch=yahoo_quote):
                 symbols = db.execute(select(trades.c.ticker).distinct()).scalars().all()
             for ticker in symbols:
                 now = datetime.now(timezone.utc).isoformat()
+                name = None
                 try:
                     values = dict(fetch(ticker), checked_at=now, attempted_at=now, error=None)
+                    name = values.pop('name', None)
                 except Exception:
                     # Do not log response bodies or credentials; retain the previous good quote.
                     failures += 1
                     values = dict(attempted_at=now, error="Refresh failed; last successful price retained.")
                 with engine.begin() as db:
+                    if name:
+                        if db.execute(select(instruments.c.ticker).where(instruments.c.ticker == ticker)).first():
+                            db.execute(update(instruments).where(instruments.c.ticker == ticker).values(name=name))
+                        else:
+                            db.execute(insert(instruments).values(ticker=ticker, name=name))
                     if db.execute(select(quotes.c.ticker).where(quotes.c.ticker == ticker)).first():
                         db.execute(update(quotes).where(quotes.c.ticker == ticker).values(**values))
                     else:
