@@ -231,6 +231,58 @@ of that Secret; it cannot display new savings records. Plan that separately.
 
 ## 7. Acceptance checks
 
+The Football feature adds no secret requirements. Redeploy normally so `init-db`
+creates `football_cache` and the playbook creates `CronJob/family-football`.
+The football worker has its own `family-football` HTTPS/database/DNS egress policy.
+The app also applies `family-football-database`, which permits ingress to
+`cnpg.io/cluster: family-postgres` pods only from same-namespace football pods on
+TCP 5432. NetworkPolicy requires both the client's egress and server's ingress
+to allow the connection. In the infrastructure repository, include `football`
+in any explicit database client allowlist alongside `web` and `prices`.
+The companion app policy makes this connection work even with an older database
+allowlist; it does not change operator or replication access.
+
+If migrating from the former shared worker policy, an existing `matchLabels`
+selector can survive Ansible's merge patch alongside a new `matchExpressions`
+selector. Both apply together. Separate policy names/selectors avoid that
+upgrade ambiguity; the older price policy remains restricted to price pods.
+If you have an additional cluster egress firewall/proxy, allow verified
+HTTPS to `site.api.espn.com` for the football worker. Browsers load team badges
+from `a.espncdn.com`; server-side image proxying is not required.
+Wait for the first scheduled refresh or launch a one-off Job:
+
+```shell
+oc -n family create job --from=cronjob/family-football family-football-initial
+oc -n family logs -f job/family-football-initial
+```
+
+Then verify Football → Today, Beşiktaş's default Games view, a different team's
+W/D/L results, league/date filters and domestic/UEFA tables. No data should be
+invented when ESPN returns no fixtures; failed refreshes preserve the last cache.
+Both worker CronJobs have independent concurrency locks and deadlines. Include
+the football cache in normal PostgreSQL backups; it can also be rebuilt from ESPN.
+
+The football CronJob now ticks every five minutes in `Europe/Berlin`. Each tick
+checks persisted due times: fixtures/tables daily at 06:00 Berlin time, team
+metadata weekly, and grouped final-score checks from 2½ hours after kickoff
+(four attempts maximum, 30 minutes apart). No due work means no ESPN calls.
+Failures retain cached data, with bounded retries; daily corrections catch
+unresolved results. A manually created Job also respects this policy. Price
+polling remains every 15 minutes. Redeploy to apply the revised football schedule;
+no database column migration or new secrets are needed. The additive
+`football_refresh` table is created by the existing schema job. The Football UI's
+manual refresh button queues one shared request for the next worker check,
+normally within five minutes. It refreshes fixtures/tables on demand with a
+five-minute shared cooldown. Status is visible after reloading the page. A queued
+manual request bypasses fixture/table due times and their backoff; team metadata
+remains weekly. No web-pod egress or Kubernetes API RBAC changes are required.
+
+Football kickoff times and Today grouping follow the browser/device IANA
+timezone. JavaScript performs on-device detection and same-origin navigation;
+no geolocation permission is used. Without JavaScript, the family timezone is
+shown explicitly as the fallback. Check a midnight-crossing fixture in browser
+contexts set to Europe/Berlin and America/New_York, including DST dates.
+
 - Sign in as each user with their distinct password; verify the old `family`
   login fails. Check HTTPS, CSRF, logout and forbidden edits to the other user.
 - Enter a sample buy of 10 shares at 100 and sell 5 at 120 in a test portfolio:

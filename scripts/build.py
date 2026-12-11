@@ -9,7 +9,7 @@ import tempfile
 
 def copy_sources(destination):
     root = Path(__file__).resolve().parents[1]
-    paths = [root / name for name in ("Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py")]
+    paths = [root / name for name in ("Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py", "football.py")]
     for folder in ("templates", "static"):
         paths.extend(path for path in (root / folder).rglob("*") if path.is_file())
     for source in paths:

@@ -1,7 +1,7 @@
 """A small, authenticated family dashboard. No credentials have defaults."""
 
 from collections import defaultdict, deque
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import hmac
 import json
 import os
@@ -12,13 +12,15 @@ from threading import Lock
 import time
 import uuid
 import click
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from urllib.parse import unquote
 
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash
 from sqlalchemy import select, insert, delete, update
 from storage import USERS, make_engine, initialize, completion, trades, lock_account
 from portfolio import parse_trade, ledger, dashboard, money
+from football import LEAGUES, DEFAULT_TEAM, view as football_view, team_summary
 
 
 def create_app(test_config=None):
@@ -100,9 +102,10 @@ def create_app(test_config=None):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        script_source = "'self'" if request.endpoint in {'football_page', 'football'} else "'none'"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; style-src 'self'; img-src 'self' data:; "
-            "script-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            "default-src 'self'; style-src 'self'; img-src 'self' data: https://a.espncdn.com; "
+            f"script-src {script_source}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         )
         return response
 
@@ -164,6 +167,65 @@ def create_app(test_config=None):
             abort(400)
         return render_template("savings.html", active="savings", selected_user=owner,
                                users=USERS, **dashboard(database(), owner), **context())
+
+    @app.get('/football')
+    def football():
+        return redirect(url_for('football_page', page='today'))
+
+    @app.post('/football/refresh')
+    def football_manual_refresh():
+        from football import request_refresh
+        with engine.begin() as db:
+            message = request_refresh(db, session['username'], datetime.now(ZoneInfo('UTC')))
+        flash(message)
+        page = request.form.get('page', 'today')
+        if page not in {'today', 'games', 'table'}:
+            page = 'today'
+        params = {key: request.form[key] for key in ('league', 'team', 'day', 'tz') if request.form.get(key)}
+        return redirect(url_for('football_page', page=page, **params)), 303
+
+    @app.url_defaults
+    def football_zone_links(endpoint, values):
+        if endpoint == 'football_page' and g.get('football_zone'):
+            values.setdefault('tz', g.football_zone)
+
+    @app.get('/football/<page>')
+    def football_page(page):
+        if page not in {'today', 'games', 'table'}:
+            abort(404)
+        zone_name = request.args.get('tz') or unquote(request.cookies.get('family-timezone', '')) or app.config['TIMEZONE']
+        try:
+            device_zone = ZoneInfo(zone_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            abort(400, 'Choose a valid timezone.')
+        g.football_zone = device_zone.key
+        now = datetime.now(device_zone)
+        try:
+            day = date.fromisoformat(request.args.get('day', now.date().isoformat()))
+        except ValueError:
+            abort(400, 'Choose a valid date.')
+        league = request.args.get('league', 'tur.1' if page == 'table' else '')
+        if league and league not in LEAGUES:
+            abort(400)
+        data = football_view(database(), device_zone)
+        team_id = request.args.get('team', DEFAULT_TEAM) if page == 'games' and not league else None
+        if team_id and team_id not in data['teams']:
+            abort(400, 'Choose a team from the list.')
+        selected_day = now.date() if page == 'today' else day
+        groups = []
+        for code, name in LEAGUES.items():
+            if league and code != league:
+                continue
+            fixtures = [m for m in data['matches'] if m['league'] == code and m['kickoff'].date() == selected_day]
+            if fixtures or league:
+                groups.append(dict(code=code, name=name, matches=fixtures))
+        summary = team_summary(data['matches'], team_id, now) if team_id else {}
+        return render_template('football.html', active='football', page=page, leagues=LEAGUES,
+            league=league, team_id=team_id, selected_team=data['teams'].get(team_id),
+            selected_day=selected_day, previous_day=selected_day-timedelta(days=1),
+            next_day=selected_day+timedelta(days=1), groups=groups,
+            standings=data['datasets'].get(league, {}).get('standings', []),
+            **summary, **data, today=now, football_zone=device_zone.key)
 
     @app.post("/savings/trades")
     def add_trade():
@@ -231,6 +293,14 @@ def create_app(test_config=None):
         if failures:
             raise click.ClickException(f"{failures} quote refreshes failed; previous prices retained.")
         click.echo("Quotes refreshed.")
+
+    @app.cli.command('refresh-football')
+    def refresh_football():
+        from football import refresh
+        failures = refresh(engine)
+        if failures:
+            raise click.ClickException(f'{failures} ESPN competition refreshes failed; cached data retained.')
+        click.echo('Football fixtures, teams and tables refreshed.')
 
     @app.cli.command("import-tasks")
     @click.argument("sqlite_path", type=click.Path(exists=True))

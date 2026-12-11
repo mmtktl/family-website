@@ -63,7 +63,26 @@ class DeploymentTests(unittest.TestCase):
             self.assertIn("templates/login.html", copied)
             self.assertNotIn("deploy.yml", copied)
             self.assertNotIn("config.yml", copied)
-            self.assertTrue(all(name in {"Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py"} or name.startswith(("templates/", "static/")) for name in copied))
+            self.assertIn('football.py', copied)
+            self.assertNotIn('Unknown.jpeg', copied)
+            self.assertTrue(all(name in {"Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py", "football.py"} or name.startswith(("templates/", "static/")) for name in copied))
+
+    def test_football_refresh_has_worker_egress_and_schedule(self):
+        cron = next(r for r in self.resources if r['kind'] == 'CronJob' and r['metadata']['name'] == 'family-football')
+        self.assertEqual(cron['spec']['schedule'], '*/5 * * * *')
+        self.assertEqual(cron['spec']['timeZone'], 'Europe/Berlin')
+        self.assertEqual(cron['spec']['concurrencyPolicy'], 'Forbid')
+        pod = cron['spec']['jobTemplate']['spec']['template']['spec']
+        self.assertIn('refresh-football', pod['containers'][0]['command'])
+        self.assertFalse(pod['automountServiceAccountToken'])
+        policy = next(r for r in self.resources if r['kind'] == 'NetworkPolicy' and r['metadata']['name'] == 'family-football')
+        self.assertEqual(policy['spec']['podSelector'], {'matchLabels': {'family.thekutlu.de/component': 'football'}})
+        self.assertTrue(any(p['port'] == 443 for rule in policy['spec']['egress'] for p in rule['ports']))
+        ingress = next(r for r in self.resources if r['kind'] == 'NetworkPolicy' and r['metadata']['name'] == 'family-football-database')['spec']
+        self.assertEqual(ingress['podSelector']['matchLabels'], {'cnpg.io/cluster': 'family-postgres'})
+        self.assertEqual(ingress['policyTypes'], ['Ingress'])
+        self.assertEqual(ingress['ingress'][0]['from'], [{'podSelector': {'matchLabels': {'family.thekutlu.de/component': 'football'}}}])
+        self.assertEqual(ingress['ingress'][0]['ports'], [{'protocol': 'TCP', 'port': 5432}])
 
     def test_refresh_is_scheduled_nonoverlapping_and_bounded(self):
         cron = self.resource('CronJob')['spec']

@@ -1,6 +1,6 @@
 """Shared PostgreSQL schema. SQLite is supported only for local tests/development."""
 from sqlalchemy import (create_engine, MetaData, Table, Column, String, Integer,
-                        Numeric, ForeignKey, CheckConstraint, insert, select)
+                        Numeric, ForeignKey, CheckConstraint, insert, select, Text)
 
 USERS = ("mmtktl", "selisko")
 metadata = MetaData()
@@ -28,6 +28,14 @@ quotes = Table("quote", metadata,
 instruments = Table("instrument", metadata,
     Column("ticker", String(24), primary_key=True),
     Column("name", String(256), nullable=False))
+football_cache = Table('football_cache', metadata,
+    Column('league', String(32), primary_key=True), Column('payload', Text),
+    Column('checked_at', String(32)), Column('attempted_at', String(32)),
+    Column('error', String(160)))
+football_refresh = Table('football_refresh', metadata,
+    Column('id', Integer, primary_key=True), Column('state', String(16), nullable=False),
+    Column('requested_at', String(32)), Column('requested_by', String(32)),
+    Column('finished_at', String(32)))
 
 
 def make_engine(url):
@@ -43,6 +51,8 @@ def initialize(engine):
     # Additive first schema only; future schema changes need versioned migrations.
     metadata.create_all(engine)
     with engine.begin() as db:
+        if not db.execute(select(football_refresh.c.id).where(football_refresh.c.id == 1)).first():
+            db.execute(insert(football_refresh).values(id=1, state='idle'))
         existing = set(db.execute(select(accounts.c.username)).scalars())
         for user in USERS:
             if user not in existing:
