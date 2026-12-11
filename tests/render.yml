@@ -17,7 +17,7 @@
     - name: Check rendered resource identities and private Secret serialization
       ansible.builtin.assert:
         that:
-          - fixture_infrastructure | length == 6
+          - fixture_infrastructure | length == 8
           - fixture_workload | length == 4
           - fixture_workload[1].spec.host == 'family.apps.ocp4.thekutlu.de'
           - fixture_workload[0].spec.template.spec.containers[0].image == family_image

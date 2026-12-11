@@ -233,8 +233,20 @@ of that Secret; it cannot display new savings records. Plan that separately.
 
 The Football feature adds no secret requirements. Redeploy normally so `init-db`
 creates `football_cache` and the playbook creates `CronJob/family-football`.
-The worker shares the existing HTTPS/database/DNS egress policy with the price
-worker. If you have an additional cluster egress firewall/proxy, allow verified
+The football worker has its own `family-football` HTTPS/database/DNS egress policy.
+The app also applies `family-football-database`, which permits ingress to
+`cnpg.io/cluster: family-postgres` pods only from same-namespace football pods on
+TCP 5432. NetworkPolicy requires both the client's egress and server's ingress
+to allow the connection. In the infrastructure repository, include `football`
+in any explicit database client allowlist alongside `web` and `prices`.
+The companion app policy makes this connection work even with an older database
+allowlist; it does not change operator or replication access.
+
+If migrating from the former shared worker policy, an existing `matchLabels`
+selector can survive Ansible's merge patch alongside a new `matchExpressions`
+selector. Both apply together. Separate policy names/selectors avoid that
+upgrade ambiguity; the older price policy remains restricted to price pods.
+If you have an additional cluster egress firewall/proxy, allow verified
 HTTPS to `site.api.espn.com` for the football worker. Browsers load team badges
 from `a.espncdn.com`; server-side image proxying is not required.
 Wait for the first scheduled refresh or launch a one-off Job:

@@ -1,11 +1,13 @@
 from datetime import datetime, timezone, timedelta
 import json
+import ssl
+from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
 from unittest.mock import patch
 import unittest
 from sqlalchemy import insert, select
 import test_app
-from football import LEAGUES, parse_event, parse_standings, refresh, team_summary, view, poll_league, daily_boundary, request_refresh
+from football import LEAGUES, parse_event, parse_standings, refresh, team_summary, view, poll_league, daily_boundary, request_refresh, failure_reason
 from storage import football_cache, football_refresh
 
 
@@ -275,3 +277,32 @@ class FootballTests(unittest.TestCase):
             self.assertEqual(db.execute(select(football_refresh.c.state)).scalar_one(), 'failed')
             row = db.execute(select(football_cache).where(football_cache.c.league == 'tur.1')).mappings().one()
         self.assertEqual(len(json.loads(row['payload'])['events']), 1)
+
+    def test_initial_provider_failure_is_not_displayed_as_waiting(self):
+        error = HTTPError('https://example.invalid/sensitive', 403, 'private response detail', {}, None)
+        self.assertEqual(refresh(self.engine, self.now, unittest.mock.Mock(side_effect=error)), 6)
+        self.login()
+        page = self.get('/football/games').text
+        self.assertIn('ESPN returned HTTP 403', page)
+        self.assertIn('No fixture data has been collected yet', page)
+        self.assertNotIn('Waiting for the first successful ESPN refresh', page)
+        self.assertNotIn('sensitive', page)
+        self.assertNotIn('private response detail', page)
+
+    def test_failure_diagnostics_identify_tls_network_and_timeout_safely(self):
+        self.assertIn('TLS', failure_reason(URLError(ssl.SSLCertVerificationError('private detail'))))
+        self.assertIn('timed out', failure_reason(TimeoutError('private detail')))
+        self.assertIn('DNS', failure_reason(URLError('private detail')))
+        self.assertIn('format', failure_reason(KeyError('private detail')))
+
+    def test_overdue_queue_is_identified_without_claiming_provider_failure(self):
+        with self.engine.begin() as db:
+            request_refresh(db, 'mmtktl', self.now)
+        with self.engine.connect() as db:
+            status = view(db, ZoneInfo('Europe/Berlin'), self.now + timedelta(minutes=8))['manual_status']
+        self.assertTrue(status['delayed'])
+        self.assertFalse(status['stalled'])
+        self.login()
+        with patch('football.datetime', wraps=datetime) as clock:
+            clock.now.return_value = self.now + timedelta(minutes=8)
+            self.assertIn('has not been picked up by the worker', self.get('/football/games').text)

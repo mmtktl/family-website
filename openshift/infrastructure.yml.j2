@@ -88,17 +88,16 @@ spec:
         - protocol: TCP
           port: 53
 ---
+{% for worker in ['prices', 'football'] %}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: family-prices
+  name: family-{{ worker }}
   namespace: {{ family_namespace }}
 spec:
   podSelector:
-    matchExpressions:
-      - key: family.thekutlu.de/component
-        operator: In
-        values: [prices, football]
+    matchLabels:
+      family.thekutlu.de/component: {{ worker }}
   policyTypes: [Ingress, Egress]
   ingress: []
   egress:
@@ -118,7 +117,27 @@ spec:
         - {protocol: TCP, port: 5353}
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
-    # Standard NetworkPolicy cannot allow by DNS name; only this worker gets HTTPS egress.
+    # Standard NetworkPolicy cannot allow by DNS name; only worker pods get HTTPS egress.
     - ports:
         - protocol: TCP
           port: 443
+---
+{% endfor %}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: family-football-database
+  namespace: {{ family_namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: family-postgres
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              family.thekutlu.de/component: football
+      ports:
+        - protocol: TCP
+          port: 5432

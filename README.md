@@ -140,8 +140,11 @@ makes no ESPN requests and needs no Kubernetes API credentials.
 
 The normal AAP deployment initializes the table and applies the CronJob.
 No additional Vault secrets, Python packages or app-pod internet access are needed.
-The existing worker network policy now permits both price and football jobs;
-web pods still have only database/DNS egress. Browser badge images are allowed
+Price and football jobs have separate worker network policies, each allowing
+database/DNS and HTTPS egress. The app also manages `family-football-database`, a
+narrow PostgreSQL ingress policy for football pods on TCP 5432, so an existing
+infrastructure-owned database policy cannot inadvertently exclude this worker.
+Web pods still have only database/DNS egress. Browser badge images are allowed
 only from `https://a.espncdn.com` in addition to the existing image sources.
 
 Pages do not contact ESPN directly. Until the first successful scheduled refresh,

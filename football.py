@@ -2,6 +2,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 import json
+import logging
+import ssl
+from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -83,6 +86,20 @@ def parse_standings(payload):
 SCHEDULE_ZONE = ZoneInfo('Europe/Berlin')
 TERMINAL = {'STATUS_POSTPONED', 'STATUS_CANCELED', 'STATUS_CANCELLED', 'STATUS_ABANDONED'}
 MAX_RESULT_CHECKS = 4
+logger = logging.getLogger(__name__)
+
+
+def failure_reason(error):
+    """Useful diagnostics without logging response bodies, URLs or credentials."""
+    if isinstance(error, HTTPError):
+        return f'ESPN returned HTTP {error.code}'
+    if isinstance(error, ssl.SSLError) or (isinstance(error, URLError) and isinstance(error.reason, ssl.SSLError)):
+        return 'ESPN TLS certificate verification failed'
+    if isinstance(error, (TimeoutError,)) or (isinstance(error, URLError) and isinstance(error.reason, TimeoutError)):
+        return 'ESPN request timed out'
+    if isinstance(error, (URLError, OSError)):
+        return 'Could not connect to ESPN (check DNS and worker network access)'
+    return 'Unexpected ESPN response format'
 
 
 def instant(value):
@@ -113,6 +130,7 @@ def poll_league(league, old, now, fetch, force=False):
             retry.pop(key, None)
     checks = dict(old.get('result_checks', {}))
     errors = []
+    reasons = dict(old.get('error_reasons', {}))
     attempted = False
     boundary = daily_boundary(now)
     day = now.astimezone(SCHEDULE_ZONE).date().isoformat()
@@ -130,8 +148,11 @@ def poll_league(league, old, now, fetch, force=False):
             work()
             data[key + '_checked_at'] = now.isoformat()
             retry.pop(key, None)
-        except Exception:
+            reasons.pop(key, None)
+        except Exception as error:
             errors.append(key)
+            reasons[key] = failure_reason(error)
+            logger.warning('Football %s %s refresh failed: %s', league, key, reasons[key])
 
     def teams():
         payload = fetch(base + '/teams', limit=100)
@@ -203,8 +224,11 @@ def poll_league(league, old, now, fetch, force=False):
                 elif match.get('status_name') in TERMINAL:
                     events[match['id']] = match
             data['results_checked_at'] = now.isoformat()
-        except Exception:
+            reasons.pop('results', None)
+        except Exception as error:
             errors.append('results')
+            reasons['results'] = failure_reason(error)
+            logger.warning('Football %s results refresh failed: %s', league, reasons['results'])
 
     table_stamp = instant(data.get('standings_checked_at'))
     component('standings', force or not table_stamp or table_stamp < boundary or data.get('standings_pending'), standings)
@@ -217,6 +241,7 @@ def poll_league(league, old, now, fetch, force=False):
     if errors:
         outstanding.update(errors)
     data['polling_errors'] = sorted(outstanding)
+    data['error_reasons'] = reasons
     return data, attempted, bool(outstanding)
 
 
@@ -250,7 +275,7 @@ def refresh(engine, now=None, fetch=espn):
                         continue
                     failures += int(failed)
                     values = dict(payload=json.dumps(payload), attempted_at=now.isoformat(),
-                                  error='ESPN refresh failed for some data; saved data retained.' if failed else None)
+                                  error=('Refresh failed: ' + '; '.join(sorted(set(payload.get('error_reasons', {}).values()))))[:160] if failed else None)
                     if payload.get('fixtures_checked_at'):
                         values['checked_at'] = payload['fixtures_checked_at']
                     with engine.begin() as db:
@@ -295,6 +320,7 @@ def view(db, zone, now=None):
         checked = datetime.fromisoformat(row['checked_at']) if row['checked_at'] else None
         cache_status.append(dict(league=row['league'], name=LEAGUES[row['league']], checked=checked,
                                  stale=not checked or now - checked > timedelta(hours=26), error=row['error'], results_checked=instant(payload.get('results_checked_at')),
+                                 attempted=instant(row['attempted_at']),
                                  standings_checked=instant(payload.get('standings_checked_at'))))
         for team in payload.get('teams', []):
             teams[team['id']] = team
@@ -308,12 +334,15 @@ def view(db, zone, now=None):
                      logo='https://a.espncdn.com/i/teamlogos/soccer/500/1895.png'))
     for league, name in LEAGUES.items():
         if not any(s['league'] == league for s in cache_status):
-            cache_status.append(dict(league=league, name=name, checked=None, stale=True, error=None, results_checked=None, standings_checked=None))
+            cache_status.append(dict(league=league, name=name, checked=None, stale=True, error=None, attempted=None, results_checked=None, standings_checked=None))
     pending = db.execute(select(football_refresh).where(football_refresh.c.id == 1)).mappings().one()
     manual_status = dict(pending)
     manual_status['disabled'] = (pending['state'] in {'queued', 'running'} or bool(
         pending['requested_at'] and now - instant(pending['requested_at']) < timedelta(minutes=5)))
     manual_status['finished'] = instant(pending['finished_at'])
+    elapsed = now - instant(pending['requested_at']) if pending['requested_at'] else timedelta(0)
+    manual_status['delayed'] = pending['state'] == 'queued' and elapsed > timedelta(minutes=7)
+    manual_status['stalled'] = pending['state'] == 'running' and elapsed > timedelta(minutes=20)
     return dict(manual_status=manual_status, datasets=datasets, team_options=sorted(teams.values(), key=lambda t:t['name'].casefold()),
                 teams=teams, matches=sorted(matches.values(), key=lambda m:(m['kickoff'], m['id'])),
                 cache_status=cache_status)
