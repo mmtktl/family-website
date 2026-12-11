@@ -5,5 +5,7 @@ family_storage_class: lvms-vg1
 family_storage_size: 1Gi
 family_timezone: Europe/Berlin
 family_quote_schedule: '*/15 * * * *'
+# Scheduler checks cached due times; it does not call ESPN on every tick.
+family_football_schedule: '*/30 * * * *'
 # PostgreSQL and Vault integration are infrastructure-owned; see docs/platform-setup.md.
 # Retain a single web worker/replica for the in-memory login rate limiter.

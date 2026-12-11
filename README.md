@@ -5,6 +5,15 @@ AAP 2.6. Password hashes and database credentials come from HashiCorp Vault via
 Vault Secrets Operator. PostgreSQL stores task history, trades and cached prices.
 
 - **Home:** the landing page, followed by Savings in navigation. The Daily tasks page has been retired; historical task records remain stored.
+- **Football:** Today, Games and Table pages for the Turkish Süper Lig, Premier
+  League, La Liga, Bundesliga, UEFA Champions League and UEFA Europa League.
+  Games defaults to Beşiktaş, with a team selector, next three fixtures, last match
+  and five-result W/D/L form. Quick league filters show fixtures for the selected
+  day; Table shows ESPN's current standings, including UEFA league phases/groups.
+  Team views cover only these six competitions, so domestic cups and friendlies
+  are excluded. Match times and Today grouping automatically follow your device's
+  timezone, including daylight-saving changes. JavaScript detects the IANA zone;
+  the configured family timezone is the labelled fallback without JavaScript.
 - **Savings:** buy/sell trades, fractional shares, corrections and deletion of
   mistaken entries; remaining shares, average cost, realized and unrealized gains.
 - **Individual or combined view:** both users can view both portfolios; each can
@@ -95,5 +104,69 @@ price. Average-cost calculations exclude dividends, fees, taxes and automatic
 stock splits; currencies are not converted or summed together. Back up PostgreSQL
 off-cluster and test restoration before relying on the data. A single database
 instance on SNO is not highly available.
+
+## Football data and deployment
+
+Football uses ESPN's public, undocumented JSON feeds without an API key. These
+feeds can change or become unavailable. Fixtures, teams and standings are stored
+in the additive `football_cache` table. `CronJob/family-football` wakes every
+30 minutes (`family_football_schedule` in [config.yml](config.yml)) and reads
+persisted due times before making any HTTP requests:
+
+| Data | Polling policy |
+| --- | --- |
+| Fixtures / corrections | Daily at 06:00 Europe/Berlin; next tick catches missed runs |
+| Team names / badge metadata | Every seven days |
+| Final results | First check 2½ hours after kickoff, rounded up to the next tick; at most four checks, at least 30 minutes apart |
+| Standings | After newly collected final results, plus the daily refresh |
+
+Finished, postponed, cancelled and abandoned matches receive no result checks.
+Unconfirmed kickoff times are handled by daily refreshes. Result checks are
+limited to the first eight hours after kickoff; unresolved results are left to
+the daily refresh. Matches in the same competition/date share a scoreboard
+request. Once ESPN reports a final result, result polling stops for that match.
+Failed daily/weekly component requests retry at most three times per Berlin day,
+at least an hour apart. Cached data is preserved independently per component.
+Idle scheduler ticks make **zero** ESPN requests. The price schedule is unchanged.
+
+The normal AAP deployment initializes the table and applies the CronJob.
+No additional Vault secrets, Python packages or app-pod internet access are needed.
+The existing worker network policy now permits both price and football jobs;
+web pods still have only database/DNS egress. Browser badge images are allowed
+only from `https://a.espncdn.com` in addition to the existing image sources.
+
+Pages do not contact ESPN directly. Until the first successful scheduled refresh,
+they show a waiting message. For immediate initial population after deployment,
+a platform operator can run:
+
+```shell
+oc -n family create job --from=cronjob/family-football family-football-initial
+```
+
+For subsequent manual refreshes choose a new Job name. For local execution with
+the app environment configured, run `python -m flask --app app refresh-football`.
+Both invocations respect due times and retry limits; they do not force a refresh
+of already current data. An empty cache is initialized immediately on the first run.
+The page displays component failure warnings and flags fixture snapshots older
+than 26 hours. It shows separate fixture, final-result-check and table timestamps.
+Scores are final results, not live updates: reload for the latest saved data.
+The initial worker run bootstraps the previous, current and next calendar years;
+subsequent daily passes fetch only current/next-year fixtures. Previous-year
+history is bootstrapped again when the calendar year changes. ESPN event IDs
+deduplicate matches, and valid historical data remains cached.
+Only published fixtures appear, so a team may have fewer than three future games.
+W/D/L form is newest first, from that team's perspective, with ESPN's winner flags
+used for penalty shootouts. Table selection uses ESPN's current season/phase.
+
+Device timezone detection uses `Intl.DateTimeFormat` without geolocation or
+third-party scripts. A first visit may reload once to apply the detected zone;
+the timezone then travels with football links/forms and a session cookie. It is
+rechecked on page load and when the tab becomes visible after travel/OS changes.
+Kickoff times, dates, Today grouping and data timestamps all use that zone. The
+polling schedule stays in Europe/Berlin regardless of where a user is travelling.
+Football pages permit only same-origin scripts; other pages still block scripts.
+
+The temporary reference image is not used by the app and is excluded from its
+allowlisted OpenShift build context; it can be removed after development.
 
 [Detailed infrastructure and operations guide](docs/platform-setup.md)

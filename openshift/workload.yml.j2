@@ -120,13 +120,17 @@ spec:
     termination: edge
     insecureEdgeTerminationPolicy: Redirect
 ---
+{% for worker, command, schedule in [('prices', 'refresh-prices', family_quote_schedule), ('football', 'refresh-football', family_football_schedule)] %}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: family-prices
+  name: family-{{ worker }}
   namespace: {{ family_namespace }}
 spec:
-  schedule: {{ family_quote_schedule | to_json }}
+  schedule: {{ schedule | to_json }}
+{% if worker == 'football' %}
+  timeZone: Europe/Berlin
+{% endif %}
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 120
   successfulJobsHistoryLimit: 1
@@ -138,7 +142,7 @@ spec:
       template:
         metadata:
           labels:
-            family.thekutlu.de/component: prices
+            family.thekutlu.de/component: {{ worker }}
         spec:
           serviceAccountName: family-web
           automountServiceAccountToken: false
@@ -147,9 +151,9 @@ spec:
             runAsNonRoot: true
             seccompProfile: {type: RuntimeDefault}
           containers:
-            - name: prices
+            - name: {{ worker }}
               image: {{ family_image | to_json }}
-              command: [python, -m, flask, --app, app, refresh-prices]
+              command: [python, -m, flask, --app, app, {{ command }}]
               volumeMounts:
                 - name: postgres-ca
                   mountPath: /etc/postgresql-ca
@@ -174,3 +178,7 @@ spec:
                 items:
                   - key: ca.crt
                     path: ca.crt
+{% if not loop.last %}
+---
+{% endif %}
+{% endfor %}

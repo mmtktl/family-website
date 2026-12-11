@@ -18,7 +18,7 @@
       ansible.builtin.assert:
         that:
           - fixture_infrastructure | length == 6
-          - fixture_workload | length == 3
+          - fixture_workload | length == 4
           - fixture_workload[1].spec.host == 'family.apps.ocp4.thekutlu.de'
           - fixture_workload[0].spec.template.spec.containers[0].image == family_image
           - fixture_schema.kind == 'Job'

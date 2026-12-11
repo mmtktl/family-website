@@ -1,0 +1,53 @@
+{% extends 'base.html' %}
+{% block title %}{{ page|capitalize }} · Football · Our family{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='football.js') }}" defer></script>{% endblock %}
+{% macro badge(team) %}<img class="club-badge" src="{{ team.logo }}" alt="" loading="lazy" width="28" height="28">{% endmacro %}
+{% macro fixtures(items, empty='No matches scheduled for this date.') %}
+<div class="football-fixtures">
+{% for match in items %}
+<article class="fixture">
+  <div class="fixture-time"><time datetime="{{ match.date }}">{{ match.kickoff.strftime('%H:%M') if match.time_valid else 'TBD' }}</time><small>{{ match.kickoff.strftime('%a, %d %b') }}</small></div>
+  <div class="fixture-body">
+    <div class="fixture-side">{{ badge(match.home) }}<a href="{{ url_for('football_page', page='games', team=match.home.id) }}" {% if match.home.id == team_id %}class="favored-team"{% endif %}>{{ match.home.name }}</a>{% if match.completed %}<strong class="fixture-score">{{ match.home_score if match.home_score is not none else '—' }}</strong>{% endif %}</div>
+    <div class="fixture-side">{{ badge(match.away) }}<a href="{{ url_for('football_page', page='games', team=match.away.id) }}" {% if match.away.id == team_id %}class="favored-team"{% endif %}>{{ match.away.name }}</a>{% if match.completed %}<strong class="fixture-score">{{ match.away_score if match.away_score is not none else '—' }}</strong>{% endif %}</div>
+    <p class="fixture-meta"><span class="match-status {{ 'match-live' if match.state == 'in' }}">{{ 'Final result pending' if match.state == 'in' else 'Scheduled' if match.status_name == 'STATUS_SCHEDULED' else match.status }}</span> · {{ leagues[match.league] }}{% if match.venue %} · {{ match.venue }}{% endif %}</p>
+  </div>
+</article>
+{% else %}<p class="football-empty">{{ empty }}</p>{% endfor %}
+</div>
+{% endmacro %}
+{% block content %}
+<div class="football-page" data-football-zone="{{ football_zone }}">
+<p class="eyebrow">THE BEAUTIFUL GAME</p><h1>Football<span class="accent">.</span></h1>
+<p class="page-description">Our teams. The next whistle. Every result.</p>
+<p class="football-timezone">Match times · {{ football_zone }} <span>(device timezone)</span></p>
+<noscript><p class="football-data-notice">Automatic timezone detection requires JavaScript. Times currently use {{ football_zone }}.</p></noscript>
+<nav class="football-tabs" aria-label="Football pages">{% for tab in ['today', 'games', 'table'] %}<a href="{{ url_for('football_page', page=tab) }}" class="{{ 'selected' if page == tab }}" {% if page == tab %}aria-current="page"{% endif %}>{{ tab|capitalize }}</a>{% endfor %}</nav>
+<nav class="league-chips" aria-label="Quick league filters">
+{% if page == 'today' %}<a class="league-chip {{ 'selected' if not league }}" href="{{ url_for('football_page', page=page) }}">All leagues</a>{% endif %}
+{% if page == 'games' %}<a class="league-chip {{ 'selected' if team_id == '1895' }}" href="{{ url_for('football_page', page=page) }}">Beşiktaş</a>{% endif %}
+{% for code, name in leagues.items() %}<a class="league-chip {{ 'selected' if league == code }}" href="{{ url_for('football_page', page=page, league=code, day=selected_day.isoformat()) }}">{{ name }}</a>{% endfor %}
+</nav>
+{% if page == 'games' %}
+<form class="football-filter" action="{{ url_for('football_page', page='games') }}" method="get"><input type="hidden" name="tz" value="{{ football_zone }}"><label for="football-team">Find a team</label><select id="football-team" name="team" required>{% if not team_id %}<option value="" selected disabled>Choose a team</option>{% endif %}{% for team in team_options %}<option value="{{ team.id }}" {% if team.id == team_id %}selected{% endif %}>{{ team.name }}</option>{% endfor %}</select><button class="button">Show team</button></form>
+{% endif %}
+{% set relevant_status = cache_status|selectattr('league', 'equalto', league)|list if league else cache_status %}
+{% for state in relevant_status %}{% if state.stale or state.error %}<p class="football-data-notice" role="status"><strong>{{ state.name }}:</strong> {% if not state.checked %}Waiting for the first successful ESPN refresh.{% elif state.error %}Refresh failed. Showing saved data from {{ state.checked.astimezone(today.tzinfo).strftime('%d %b %H:%M %Z') }}.{% else %}Data is overdue for refresh; last checked {{ state.checked.astimezone(today.tzinfo).strftime('%d %b %H:%M %Z') }}.{% endif %}</p>{% endif %}{% endfor %}
+{% if page == 'games' and selected_team %}
+<section class="team-banner"><div class="team-crest">{{ badge(selected_team) }}</div><div><p class="eyebrow">FIXTURES & RESULTS</p><h2>{{ selected_team.name }}</h2><p>Across the six followed competitions</p></div></section>
+<div class="football-highlights">
+<section class="card last-match"><p class="eyebrow">LAST GAME</p>{% if last %}<strong class="last-score">{{ last.home_score }} <span>–</span> {{ last.away_score }}</strong><p>{{ last.home.name }} · {{ last.away.name }}</p><small>{{ last.kickoff.strftime('%d %B %Y') }} · {{ leagues[last.league] }}</small>{% else %}<p>No completed matches available.</p>{% endif %}</section>
+<section class="card"><p class="eyebrow">LAST FIVE · NEWEST FIRST</p><div class="team-form" aria-label="Last five results">{% for match in recent %}<span class="form-badge form-{{ match.result }}" tabindex="0" title="{{ match.kickoff.strftime('%d %b') }} · {{ match.home.name }} {{ match.home_score }}–{{ match.away_score }} {{ match.away.name }}" aria-label="{{ {'W':'Win', 'D':'Draw', 'L':'Loss'}[match.result] }}: {{ match.home.name }} {{ match.home_score }}–{{ match.away_score }} {{ match.away.name }}">{{ match.result }}</span>{% else %}<p>No recent results available.</p>{% endfor %}</div><p class="form-key">W · Win &nbsp; D · Draw &nbsp; L · Loss</p></section>
+</div>
+<h2 class="football-section-title">Next three games <small>{{ upcoming|length }}</small></h2>{{ fixtures(upcoming, 'No upcoming fixtures published yet for the followed competitions.') }}
+<h2 class="football-section-title">Recent results</h2>{{ fixtures(recent, 'No recent results available.') }}
+{% elif page == 'table' %}
+<h2 class="football-section-title">{{ leagues[league] }} · Table</h2>
+{% for group in standings %}<section class="card standings-card"><h3>{{ group.name }}</h3>{% if group.season %}<p class="fixture-meta">{{ group.season }}</p>{% endif %}<div class="table-scroll"><table class="football-table"><caption>P Played · W Won · D Drawn · L Lost · GF Goals for · GA Goals against · GD Goal difference</caption><thead><tr><th scope="col">#</th><th scope="col">Team</th>{% for col in ['P', 'W', 'D', 'L', 'GF', 'GA', 'GD', 'Pts'] %}<th scope="col">{{ col }}</th>{% endfor %}</tr></thead><tbody>{% for entry in group.entries %}<tr class="{{ 'favorite-row' if entry.team.id == '1895' }}"><td>{{ entry.rank }}</td><th scope="row"><a class="standing-team" href="{{ url_for('football_page', page='games', team=entry.team.id) }}">{{ badge(entry.team) }}<span>{{ entry.team.name }}{% if entry.note %}<small>{{ entry.note }}</small>{% endif %}</span></a></th><td>{{ entry.played }}</td><td>{{ entry.won }}</td><td>{{ entry.drawn }}</td><td>{{ entry.lost }}</td><td>{{ entry.gf }}</td><td>{{ entry.ga }}</td><td>{{ entry.gd }}</td><td><strong>{{ entry.points }}</strong></td></tr>{% else %}<tr><td colspan="10">No standings published yet.</td></tr>{% endfor %}</tbody></table></div></section>{% else %}<section class="card"><p>No table is currently available. Knockout rounds may not have league standings.</p></section>{% endfor %}
+{% else %}
+<div class="football-day"><h2>{{ 'Today' if page == 'today' else selected_day.strftime('%A') }} <small>{{ selected_day.strftime('%d %B %Y') }}</small></h2>{% if page == 'games' %}<form method="get" class="football-filter"><input type="hidden" name="tz" value="{{ football_zone }}"><input type="hidden" name="league" value="{{ league }}"><label for="football-day">Match date</label><input id="football-day" type="date" name="day" required value="{{ selected_day.isoformat() }}"><button class="button">Show games</button></form><div class="date-links"><a href="{{ url_for('football_page', page='games', league=league, day=previous_day.isoformat()) }}">Previous day</a><a href="{{ url_for('football_page', page='games', league=league) }}">Today</a><a href="{{ url_for('football_page', page='games', league=league, day=next_day.isoformat()) }}">Next day</a></div>{% endif %}</div>
+{% for group in groups %}<h2 class="football-section-title">{{ group.name }} <small>{{ group.matches|length }}</small></h2>{{ fixtures(group.matches) }}{% else %}<section class="card"><p>No matches listed for today in the followed competitions.</p></section>{% endfor %}
+{% endif %}
+<details class="football-source"><summary>Data & update times</summary><p>Source: <a href="https://www.espn.com/soccer/scoreboard" target="_blank" rel="noopener noreferrer">ESPN</a>. Fixtures refresh daily at 06:00 Europe/Berlin; teams weekly. Final results are checked from 2½ hours after kickoff, with up to four checks 30 minutes apart. Tables update after final results and daily. No live-score polling. Times and dates use {{ football_zone }}. Reload to see refreshed data.</p><ul>{% for state in relevant_status %}<li>{{ state.name }} · Fixtures: {{ state.checked.astimezone(today.tzinfo).strftime('%d %b %Y, %H:%M %Z') if state.checked else 'Not yet refreshed' }}{% if state.results_checked %} · Results checked: {{ state.results_checked.astimezone(today.tzinfo).strftime('%d %b, %H:%M %Z') }}{% endif %}{% if state.standings_checked %} · Table: {{ state.standings_checked.astimezone(today.tzinfo).strftime('%d %b, %H:%M %Z') }}{% endif %}</li>{% endfor %}</ul></details>
+</div>
+{% endblock %}

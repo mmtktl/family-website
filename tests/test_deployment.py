@@ -63,7 +63,20 @@ class DeploymentTests(unittest.TestCase):
             self.assertIn("templates/login.html", copied)
             self.assertNotIn("deploy.yml", copied)
             self.assertNotIn("config.yml", copied)
-            self.assertTrue(all(name in {"Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py"} or name.startswith(("templates/", "static/")) for name in copied))
+            self.assertIn('football.py', copied)
+            self.assertNotIn('Unknown.jpeg', copied)
+            self.assertTrue(all(name in {"Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py", "football.py"} or name.startswith(("templates/", "static/")) for name in copied))
+
+    def test_football_refresh_has_worker_egress_and_schedule(self):
+        cron = next(r for r in self.resources if r['kind'] == 'CronJob' and r['metadata']['name'] == 'family-football')
+        self.assertEqual(cron['spec']['schedule'], '*/30 * * * *')
+        self.assertEqual(cron['spec']['timeZone'], 'Europe/Berlin')
+        self.assertEqual(cron['spec']['concurrencyPolicy'], 'Forbid')
+        pod = cron['spec']['jobTemplate']['spec']['template']['spec']
+        self.assertIn('refresh-football', pod['containers'][0]['command'])
+        self.assertFalse(pod['automountServiceAccountToken'])
+        policy = next(r for r in self.resources if r['kind'] == 'NetworkPolicy' and r['metadata']['name'] == 'family-prices')
+        self.assertIn('football', policy['spec']['podSelector']['matchExpressions'][0]['values'])
 
     def test_refresh_is_scheduled_nonoverlapping_and_bounded(self):
         cron = self.resource('CronJob')['spec']

@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#183c36">
   <title>{% block title %}Our family{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {% block scripts %}{% endblock %}
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -16,6 +17,7 @@
       <nav aria-label="Main navigation">
         <a class="nav-link {{ 'selected' if active == 'home' }}" {% if active == 'home' %}aria-current="page"{% endif %} href="{{ url_for('home') }}"><span aria-hidden="true">⌂</span> Home</a>
         <a class="nav-link {{ 'selected' if active == 'savings' }}" {% if active == 'savings' %}aria-current="page"{% endif %} href="{{ url_for('savings') }}"><span aria-hidden="true">↗</span> Savings</a>
+        <a class="nav-link {{ 'selected' if active == 'football' }}" {% if active == 'football' %}aria-current="page"{% endif %} href="{{ url_for('football') }}"><span aria-hidden="true">⚽</span> Football</a>
       </nav>
       <div class="sidebar-bottom"><span class="avatar" aria-hidden="true">F</span><div><strong>{{ session.username }}</strong><small>Just for us</small></div>
         <form action="{{ url_for('logout') }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="logout" type="submit">Sign out</button></form>

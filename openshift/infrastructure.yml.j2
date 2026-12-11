@@ -95,8 +95,10 @@ metadata:
   namespace: {{ family_namespace }}
 spec:
   podSelector:
-    matchLabels:
-      family.thekutlu.de/component: prices
+    matchExpressions:
+      - key: family.thekutlu.de/component
+        operator: In
+        values: [prices, football]
   policyTypes: [Ingress, Egress]
   ingress: []
   egress:
