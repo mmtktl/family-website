@@ -299,9 +299,10 @@ contexts set to Europe/Berlin and America/New_York, including DST dates.
 
 ## Library deployment
 
-The shared Library needs no additional Vault secrets. Deploy this branch through
+Deploy the shared Library through
 the existing AAP application job: the existing schema Job adds `library_state`,
-`library_shelf`, `library_book`, `library_bookcase` and `library_shelf_placement`
+`library_shelf`, `library_book`, `library_bookcase`, `library_shelf_placement` and
+`library_book_metadata`
 before the web/worker rollout. The tables store
 book order, notes, reading state, cached metadata and binary cover images. Include
 them in the existing PostgreSQL backups; restoring only the external metadata
@@ -309,6 +310,8 @@ would lose the family's arrangement and notes. The additive bookcase upgrade
 places existing shelves into the initial bookcase and preserves their book order.
 Include both bookcase and placement tables in backups. Bookcase width is only
 a browser preference; the shared case order and shelf placement live in PostgreSQL.
+`library_book_metadata` stores per-field provider attribution and manual-description
+protection; it is added without altering existing book rows. Include it in backups.
 
 The `family-library` CronJob runs `flask --app app refresh-library` every five
 minutes. It consumes only explicitly queued additions/refreshes, at most five
@@ -317,7 +320,10 @@ no internet dependency. A PostgreSQL advisory lock prevents overlapping workers;
 an interrupted request is recovered by the next run. Failed lookups preserve
 saved fields and need a manual refresh. Partial lookups show a warning if a
 description, rating or cover is unavailable. A manual refresh can replace the
-title/author with source details; reading notes remain unchanged.
+title/author with source details; reading notes and protected descriptions remain
+unchanged. Missing provider values never clear cached descriptions, ratings or
+covers. Collection uses only Open Library. Source labels remain attached to
+retained values, including data saved by an earlier provider integration.
 
 App-managed policies allow `family.thekutlu.de/component: library` to use DNS,
 HTTPS and PostgreSQL. `family-library-database` permits only that same-namespace
@@ -329,10 +335,29 @@ If cluster-level egress rules restrict external domains, permit HTTPS to
 subdomains. The downloader validates redirect destinations and image formats;
 the browser loads saved covers only from the authenticated application.
 
-No Goodreads API key is needed. The provider is Open Library, and ratings are
-labelled accordingly. Goodreads is an outbound ISBN search link. The worker
+Goodreads is an outbound ISBN search link; it is not queried by the worker.
+Open Library is the only metadata provider. The worker
 spaces outbound requests at least 1.05 seconds apart; unknown ISBNs remain
 editable and show a useful failure state. Books are not periodically refreshed.
+
+### Returning from the Google Books revision
+
+Redeploy this revision through the full AAP application job, including its schema
+Job. Google collection, API-key injection and the Google Vault sync example have
+been removed. No metadata API key is required. If the infrastructure repository
+added `family-book-metadata` Vault synchronization or Google-specific egress rules,
+those are no longer used and can be removed there after redeployment.
+
+Keep the additive `library_book_metadata` table if the previous revision created
+it. It preserves description protection and attribution and may reference existing
+books; no database reset or destructive rollback migration is needed. The schema
+Job creates it if missing, and this revision handles deleting its rows when a book
+is removed. Previously cached metadata remains readable, with its source labelled
+as saved data. All new lookups use Open Library only, on addition/manual refresh.
+
+After rollout, check the `family-library` CronJob image and the next Job's logs.
+A Job created before rollout may still be running the previous application image;
+new Jobs pick up the redeployed version. Existing books are not bulk-refreshed.
 
 After deploying, create a shelf and add an ISBN, then wait for the next worker
 tick and reload. To process the pending queue immediately:

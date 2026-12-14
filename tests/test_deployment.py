@@ -76,6 +76,11 @@ class DeploymentTests(unittest.TestCase):
             policy = next(r for r in self.resources if r['kind'] == 'NetworkPolicy' and r['metadata']['name'] == name)
             self.assertIn('library', str(policy['spec']))
 
+    def test_google_collection_secret_is_not_in_application_workloads(self):
+        for resource in self.resources:
+            self.assertNotIn('FAMILY_GOOGLE_BOOKS_API_KEY',str(resource))
+            self.assertNotIn('family-book-metadata',str(resource))
+
     def test_football_refresh_has_worker_egress_and_schedule(self):
         cron = next(r for r in self.resources if r['kind'] == 'CronJob' and r['metadata']['name'] == 'family-football')
         self.assertEqual(cron['spec']['schedule'], '*/5 * * * *')

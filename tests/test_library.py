@@ -4,8 +4,8 @@ from unittest.mock import Mock, patch
 import unittest
 from sqlalchemy import select, update
 import test_app
-from storage import books, shelves, bookcases, shelf_placements, library_state, initialize
-from library import isbn_number, refresh, fetch_metadata, allowed_url
+from storage import books, book_metadata, shelves, bookcases, shelf_placements, library_state, initialize
+from library import isbn_number, refresh, fetch_metadata, allowed_url, OpenLibrary
 
 
 class LibraryTests(unittest.TestCase):
@@ -158,7 +158,86 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(result['summary'],'A story')
         self.assertEqual(result['rating_count'],123)
         self.assertIsNone(warning)
+        self.assertEqual(result['_sources']['rating'], 'openlibrary')
         self.assertTrue(allowed_url('https://archive.org/download/cover.jpg'))
         self.assertTrue(allowed_url('https://ia800100.us.archive.org/cover.jpg'))
         for url in ('http://openlibrary.org/x','https://evil.example/x','https://archive.org.evil/x','https://openlibrary.org.evil/x','https://openlibrary.org:8443/x'):
             self.assertFalse(allowed_url(url))
+
+    def test_empty_refresh_values_preserve_fields_and_their_sources(self):
+        id = self.book(self.shelf())
+        old = dict(title='Saved title', authors='Saved author', summary='Saved description',
+            rating=4.1,rating_count=12,cover=b'\xff\xd8\xffimage',cover_type='image/jpeg',
+            _sources={'summary':'google','rating':'google','cover':'google'})
+        refresh(self.engine,Mock(return_value=(old,None)))
+        with self.engine.begin() as db:
+            db.execute(update(books).values(metadata_state='queued'))
+        refresh(self.engine,Mock(return_value=(dict(title='Updated title',summary='',rating=None,rating_count=None,cover=None,cover_type=''),None)))
+        row = self.rows(books)[0]
+        self.assertEqual(row['summary'],'Saved description')
+        self.assertEqual(row['rating_count'],12)
+        self.assertEqual(row['cover'],old['cover'])
+        self.assertEqual(json.loads(self.rows(book_metadata)[0]['sources'])['rating'],'google')
+        page = self.get('/library').text
+        self.assertIn('12 Google Books (saved) ratings',page)
+        self.assertIn('Description: Google Books (saved)',page)
+
+    def test_manual_description_is_protected_during_lookup_then_can_be_unlocked(self):
+        id = self.book(self.shelf())
+        def fetching(_isbn,_client):
+            self.assertEqual(self.change(id,'edit', title='My book',authors='An author',
+                summary='<script>My own description</script>', notes='Keep my notes').status_code,303)
+            return dict(title='Provider title',summary='Provider description',_sources={'summary':'openlibrary'}),None
+        refresh(self.engine,fetching)
+        self.assertEqual(self.rows(books)[0]['summary'],'<script>My own description</script>')
+        self.assertTrue(self.rows(book_metadata)[0]['summary_manual'])
+        self.assertIn('Description: Your description',self.get('/library').text)
+        self.assertIn('&lt;script&gt;My own description',self.get('/library').text)
+        self.change(id,'edit',title='Provider title',summary='<script>My own description</script>',notes='Keep my notes')
+        self.assertFalse(self.rows(book_metadata)[0]['summary_manual'])
+        with self.engine.begin() as db:
+            db.execute(update(books).values(metadata_state='queued'))
+        refresh(self.engine,Mock(return_value=(dict(summary='New provider description',_sources={'summary':'openlibrary'}),None)))
+        self.assertEqual(self.rows(books)[0]['summary'],'New provider description')
+        self.assertEqual(self.rows(books)[0]['notes'],'Keep my notes')
+        self.assertEqual(self.change(id,'delete',confirm='yes').status_code,303)
+        self.assertEqual(self.rows(book_metadata),[])
+
+    def test_metadata_schema_addition_preserves_existing_book(self):
+        id = self.book(self.shelf())
+        book_metadata.drop(self.engine)
+        initialize(self.engine)
+        initialize(self.engine)
+        self.assertEqual(self.rows(books)[0]['id'],id)
+        self.assertEqual(self.rows(book_metadata),[])
+        self.assertEqual(self.get('/library').status_code,200)
+
+    def test_collection_only_calls_openlibrary_and_its_cover_storage(self):
+        client = Mock()
+        client.get.side_effect = [
+            {'ISBN:9780140328721':dict(title='An Open Library book',authors=[dict(name='Author')],cover={'large':'https://covers.openlibrary.org/b/id/1-L.jpg'})},
+            {'description':'An Open Library description'}, (b'\xff\xd8\xffimage','image/jpeg')]
+        with patch.dict('os.environ',{'FAMILY_GOOGLE_BOOKS_API_KEY':'unused-old-key'}):
+            result, _ = fetch_metadata('9780140328721',client)
+        self.assertEqual(result['summary'],'An Open Library description')
+        self.assertTrue(all(call.args[0].startswith(('https://openlibrary.org/','https://covers.openlibrary.org/')) for call in client.get.call_args_list))
+        self.assertEqual(set(result['_sources'].values()),{'openlibrary'})
+        for url in ('https://www.googleapis.com/books/v1/volumes','https://books.google.com/cover.jpg','https://books.googleusercontent.com/cover.jpg'):
+            self.assertFalse(allowed_url(url))
+            with self.assertRaises(ValueError):
+                OpenLibrary().get(url)
+
+    def test_openlibrary_edition_lookup_survives_legacy_endpoint_miss(self):
+        client = Mock()
+        client.get.side_effect = [{}, dict(title='Edition found',description='Edition description',authors=[dict(key='/authors/OL1A')]),dict(name='Edition author')]
+        result, warning = fetch_metadata('9780140328721',client)
+        self.assertEqual(result['title'],'Edition found')
+        self.assertEqual(result['authors'],'Edition author')
+        self.assertEqual(result['_sources']['summary'],'openlibrary')
+        self.assertIsNone(warning)
+
+    def test_unavailable_isbn_does_not_produce_placeholder_metadata(self):
+        client = Mock()
+        client.get.return_value = {}
+        with self.assertRaises(ValueError):
+            fetch_metadata('9780140328721',client)

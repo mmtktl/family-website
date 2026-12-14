@@ -205,11 +205,17 @@ another user's arrangement. Bookcase management includes rename, move left/right
 and removal when all its shelves are empty. Existing shelves are placed into
 the first bookcase on upgrade without changing their books or saved order.
 
-Open Library supplies edition details, description excerpts, covers and its own
-community ratings when available. Goodreads no longer offers new public API
-keys, so **Find on Goodreads** opens an ISBN search; its ratings are not scraped
-or presented as Open Library ratings. Missing metadata uses a styled placeholder
-cover and editable title/author.
+Open Library supplies book details, descriptions, covers and community ratings.
+There is no Google Books collection or API key requirement. Missing fields never
+erase existing saved values on refresh. Existing cached values from a previously
+deployed provider remain readable and labelled as saved data; subsequent lookups
+use only Open Library and its Internet Archive cover storage.
+
+Edit a book's description under **Edit details & reading notes**. Changes protect
+your description from provider refreshes; uncheck **Keep this description during
+metadata refresh** and save without changing the text to allow replacement again.
+Reading notes always remain yours. Goodreads remains an ISBN search link, not a
+metadata provider. Some books have no available description or community rating.
 
 Lookups happen **only on addition or Refresh book information**. A separate
 `family-library` CronJob checks the queue every five minutes, processing up to
@@ -222,8 +228,9 @@ spaced at least 1.05 seconds apart, including the official Internet Archive cove
 redirects. Some editions have no summary, cover or community rating.
 
 The normal AAP deployment creates the additive library tables, deploys the new
-worker and applies its dedicated egress/database ingress policies. No Vault keys
-or new production dependencies are required. If a separate infrastructure repo
+worker and applies its dedicated egress/database ingress policies. No metadata
+API keys or new Python dependencies are required.
+If a separate infrastructure repo
 restricts database clients, add the `library` component alongside `web`, `prices`
 and `football`; include the new tables and cached covers in PostgreSQL backups.
 See the [platform guide](docs/platform-setup.md#library-deployment).
