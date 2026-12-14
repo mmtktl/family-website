@@ -205,11 +205,18 @@ another user's arrangement. Bookcase management includes rename, move left/right
 and removal when all its shelves are empty. Existing shelves are placed into
 the first bookcase on upgrade without changing their books or saved order.
 
-Open Library supplies edition details, description excerpts, covers and its own
-community ratings when available. Goodreads no longer offers new public API
-keys, so **Find on Goodreads** opens an ISBN search; its ratings are not scraped
-or presented as Open Library ratings. Missing metadata uses a styled placeholder
-cover and editable title/author.
+Google Books is the primary ISBN source. Open Library fills missing fields,
+including descriptions and covers, or supplies the book when Google returns no
+matching ISBN or is unavailable. Google search hits must match the ISBN (including
+equivalent ISBN-10/ISBN-13); unrelated editions are ignored. Descriptions, covers
+and ratings show their actual source. A complete Google response needs no Open
+Library requests. Missing fields never erase existing saved values on refresh.
+
+Edit a book's description under **Edit details & reading notes**. Changes protect
+your description from provider refreshes; uncheck **Keep this description during
+metadata refresh** and save without changing the text to allow replacement again.
+Reading notes always remain yours. Goodreads remains an ISBN search link, not a
+metadata provider. Some books have no available description or community rating.
 
 Lookups happen **only on addition or Refresh book information**. A separate
 `family-library` CronJob checks the queue every five minutes, processing up to
@@ -222,8 +229,13 @@ spaced at least 1.05 seconds apart, including the official Internet Archive cove
 redirects. Some editions have no summary, cover or community rating.
 
 The normal AAP deployment creates the additive library tables, deploys the new
-worker and applies its dedicated egress/database ingress policies. No Vault keys
-or new production dependencies are required. If a separate infrastructure repo
+worker and applies its dedicated egress/database ingress policies. Configure a
+Google Books API key through Vault → the optional `family-book-metadata` Secret,
+key `FAMILY_GOOGLE_BOOKS_API_KEY`. Only the library worker receives it; it never
+appears in browser HTML or request URLs. Google requires application identification
+for its documented API; unconfigured/quota-limited requests fall back to Open
+Library and show a warning. No new Python dependencies are required.
+If a separate infrastructure repo
 restricts database clients, add the `library` component alongside `web`, `prices`
 and `football`; include the new tables and cached covers in PostgreSQL backups.
 See the [platform guide](docs/platform-setup.md#library-deployment).

@@ -299,9 +299,10 @@ contexts set to Europe/Berlin and America/New_York, including DST dates.
 
 ## Library deployment
 
-The shared Library needs no additional Vault secrets. Deploy this branch through
+Deploy the shared Library through
 the existing AAP application job: the existing schema Job adds `library_state`,
-`library_shelf`, `library_book`, `library_bookcase` and `library_shelf_placement`
+`library_shelf`, `library_book`, `library_bookcase`, `library_shelf_placement` and
+`library_book_metadata`
 before the web/worker rollout. The tables store
 book order, notes, reading state, cached metadata and binary cover images. Include
 them in the existing PostgreSQL backups; restoring only the external metadata
@@ -309,6 +310,8 @@ would lose the family's arrangement and notes. The additive bookcase upgrade
 places existing shelves into the initial bookcase and preserves their book order.
 Include both bookcase and placement tables in backups. Bookcase width is only
 a browser preference; the shared case order and shelf placement live in PostgreSQL.
+`library_book_metadata` stores per-field provider attribution and manual-description
+protection; it is added without altering existing book rows. Include it in backups.
 
 The `family-library` CronJob runs `flask --app app refresh-library` every five
 minutes. It consumes only explicitly queued additions/refreshes, at most five
@@ -317,7 +320,10 @@ no internet dependency. A PostgreSQL advisory lock prevents overlapping workers;
 an interrupted request is recovered by the next run. Failed lookups preserve
 saved fields and need a manual refresh. Partial lookups show a warning if a
 description, rating or cover is unavailable. A manual refresh can replace the
-title/author with source details; reading notes remain unchanged.
+title/author with source details; reading notes and protected descriptions remain
+unchanged. Missing provider values never clear cached descriptions, ratings or
+covers. Google Books is tried first and Open Library fills missing fields. Source
+labels remain attached to retained values, including legacy Open Library ratings.
 
 App-managed policies allow `family.thekutlu.de/component: library` to use DNS,
 HTTPS and PostgreSQL. `family-library-database` permits only that same-namespace
@@ -325,14 +331,42 @@ component into the family CNPG pods on TCP 5432. If the infrastructure repositor
 maintains its own explicit database allowlist, include `library` alongside
 `web`, `prices` and `football`. Do not grant the web pod external egress.
 If cluster-level egress rules restrict external domains, permit HTTPS to
+`www.googleapis.com`, `books.google.com`, `books.googleusercontent.com`,
 `openlibrary.org`, `covers.openlibrary.org`, `archive.org` and its cover storage
 subdomains. The downloader validates redirect destinations and image formats;
 the browser loads saved covers only from the authenticated application.
 
-No Goodreads API key is needed. The provider is Open Library, and ratings are
-labelled accordingly. Goodreads is an outbound ISBN search link. The worker
+Goodreads is an outbound ISBN search link. Google Books/Open Library ratings are
+labelled separately. The worker
 spaces outbound requests at least 1.05 seconds apart; unknown ISBNs remain
 editable and show a useful failure state. Books are not periodically refreshed.
+
+### Google Books key in the infrastructure repository
+
+1. Enable the **Books API** in a Google Cloud project and create an API key,
+   restricted to that API. See [Google's key setup](https://developers.google.com/books/docs/v1/using#APIKey).
+   If restricting by source IP, use the cluster worker's stable public egress IP.
+2. Store the key securely at Vault KV v2 `secret/family/book-metadata`, field
+   `FAMILY_GOOGLE_BOOKS_API_KEY`, using your existing provisioning workflow.
+   Do not put its value in Git, AAP variables, browser configuration or CLI arguments.
+3. Add a read capability for `secret/data/family/book-metadata` to the existing
+   `family-read` Vault policy, and manage the optional
+   [book metadata VaultStaticSecret](platform/book-metadata-vault-sync.yml) in the
+   infrastructure repository. It creates `family/family-book-metadata` containing
+   that field. Use the same `family` VaultAuth as the other app Secrets.
+4. Deploy this application revision through AAP, including the additive schema
+   Job. Only `family-library` has an optional `secretKeyRef` to this new Secret;
+   web, football and price pods do not receive the API key. New Jobs read the
+   current value, so rotation needs no web-pod restart.
+5. On an existing book choose **Refresh book information**, wait for the worker,
+   and reload. Existing books are deliberately not bulk-refreshed on deployment.
+
+Google documents an API key or OAuth token for identifying public API requests.
+The worker can attempt an unkeyed lookup, but access/quota errors trigger the Open
+Library fallback with a visible warning. Supplying the key gives Google requests
+the project's configured quota; provider availability and coverage are not
+guaranteed. The key is sent only in the `X-Goog-Api-Key` header to the Books API,
+and removed on cross-host redirects. It is not stored with book metadata.
 
 After deploying, create a shelf and add an ISBN, then wait for the next worker
 tick and reload. To process the pending queue immediately:

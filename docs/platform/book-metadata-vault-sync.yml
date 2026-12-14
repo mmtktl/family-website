@@ -1,0 +1,20 @@
+# Optional: manage in the infrastructure repository after provisioning the key.
+# Extend family-read with read access to secret/data/family/book-metadata.
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultStaticSecret
+metadata:
+  name: family-book-metadata
+  namespace: family
+spec:
+  vaultAuthRef: family
+  mount: secret
+  type: kv-v2
+  path: family/book-metadata
+  refreshAfter: 60s
+  destination:
+    create: true
+    name: family-book-metadata
+    transformation:
+      excludeRaw: true
+      includes: ['^FAMILY_GOOGLE_BOOKS_API_KEY$']
+# Jobs read the current Secret when they start; no web restart is necessary.

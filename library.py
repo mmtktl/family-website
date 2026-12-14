@@ -1,23 +1,35 @@
-"""Shared, ordered bookshelves and strictly on-request Open Library enrichment."""
+"""Shared bookshelves with on-request Google Books/Open Library enrichment."""
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from html import unescape
 import json
 import logging
+import os
 import re
 import time
 import uuid
-from urllib.error import HTTPError
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from sqlalchemy import select, insert, update, delete, func, text
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, Response, session, url_for
-from storage import books, shelves, bookcases, shelf_placements, library_state, lock_account, USERS
+from storage import books, book_metadata, shelves, bookcases, shelf_placements, library_state, lock_account, USERS
 
 bp = Blueprint('library', __name__, url_prefix='/library')
 logger = logging.getLogger(__name__)
 STATUSES = {'to-read': 'To read', 'reading': 'Reading', 'finished': 'Finished'}
 COLORS = ('sage', 'ochre', 'clay', 'ink', 'olive', 'plum')
+SOURCE_NAMES = {'google': 'Google Books', 'openlibrary': 'Open Library', 'manual': 'Your description'}
+
+
+def metadata_record(db, book_id):
+    row = db.execute(select(book_metadata).where(book_metadata.c.book_id == book_id)).mappings().first()
+    return (json.loads(row['sources']), row['summary_manual']) if row else ({}, False)
+
+
+def save_metadata_record(db, book_id, sources, manual):
+    values = dict(sources=json.dumps(sources), summary_manual=manual)
+    if not db.execute(update(book_metadata).where(book_metadata.c.book_id == book_id).values(**values)).rowcount:
+        db.execute(insert(book_metadata).values(book_id=book_id, **values))
 
 
 def isbn_number(raw):
@@ -54,11 +66,19 @@ def snapshot(db):
     columns = [c for c in books.c if c.name != 'cover']
     ordered = [dict(s, books=[]) for s in db.execute(select(shelves).order_by(shelves.c.position, shelves.c.id)).mappings()]
     by_id = {s['id']: s for s in ordered}
+    attribution = {r['book_id']: r for r in db.execute(select(book_metadata)).mappings()}
     for book in db.execute(select(*columns).order_by(books.c.position, books.c.id)).mappings():
         item = dict(book)
         item['color'] = COLORS[int(uuid.UUID(item['id'])) % len(COLORS)]
         item['binding'] = int(uuid.UUID(item['id'])) % 4
         item['has_cover'] = bool(item['cover_type'])
+        meta = attribution.get(item['id'])
+        sources = json.loads(meta['sources']) if meta else {}
+        item['summary_manual'] = meta['summary_manual'] if meta else False
+        # Existing cached descriptions/covers/ratings predate Google support
+        # and were collected exclusively from Open Library.
+        for field in ('summary', 'cover', 'rating'):
+            item[field + '_source'] = SOURCE_NAMES.get(sources.get(field, 'openlibrary'), 'Saved metadata')
         by_id[item['shelf_id']]['books'].append(item)
     return ordered
 
@@ -269,6 +289,7 @@ def edit_book(book_id, action):
         elif action == 'delete':
             if request.form.get('confirm') != 'yes':
                 abort(400, 'Confirm removal of this book.')
+            db.execute(delete(book_metadata).where(book_metadata.c.book_id == book_id))
             db.execute(delete(books).where(books.c.id == book_id))
         elif action == 'edit':
             status = request.form.get('reading_status', 'to-read')
@@ -277,6 +298,16 @@ def edit_book(book_id, action):
                 abort(400, 'Enter a title and valid reading status.')
             db.execute(update(books).where(books.c.id == book_id).values(title=title,
                 authors=request.form.get('authors', '')[:500], notes=request.form.get('notes', '')[:1000], reading_status=status))
+            if 'summary' in request.form:
+                summary = request.form['summary'].strip()
+                if len(summary) > 1400:
+                    abort(400, 'Keep the description within 1,400 characters.')
+                sources, _ = metadata_record(db, book_id)
+                manual = request.form.get('summary_manual') == 'yes' or summary != book['summary']
+                if summary != book['summary']:
+                    sources['summary'] = 'manual'
+                db.execute(update(books).where(books.c.id == book_id).values(summary=summary))
+                save_metadata_record(db, book_id, sources, manual)
         elif action == 'move':
             shelf_id = request.form.get('shelf_id')
             if not db.execute(select(shelves.c.id).where(shelves.c.id == shelf_id)).first():
@@ -308,18 +339,23 @@ class SafeRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not allowed_url(newurl):
             raise ValueError('Untrusted metadata redirect')
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected and urlparse(newurl).hostname != urlparse(req.full_url).hostname:
+            redirected.remove_header('X-goog-api-key')
+        return redirected
 
 
 def allowed_url(url):
     p = urlparse(url)
     # Open Library redirects some covers to Internet Archive's image storage.
     host = p.hostname or ''
-    trusted = host in {'openlibrary.org', 'covers.openlibrary.org', 'archive.org'} or host.endswith('.archive.org')
+    trusted = host in {'openlibrary.org', 'covers.openlibrary.org', 'archive.org',
+        'www.googleapis.com', 'books.google.com', 'books.googleusercontent.com'} or host.endswith('.archive.org')
     return p.scheme == 'https' and trusted and p.port in (None, 443) and not p.username
 
 
 class OpenLibrary:
+    """Bounded HTTP transport shared by providers (name retained for callers)."""
     def __init__(self):
         self.opener = build_opener(SafeRedirect())
         self.last = 0
@@ -330,6 +366,9 @@ class OpenLibrary:
         time.sleep(max(0, 1.05 - (time.monotonic() - self.last)))
         self.last = time.monotonic()
         req = Request(url, headers={'User-Agent': 'FamilyLibrary/1.0 (personal ISBN lookup)', 'Accept': 'image/jpeg,image/png' if binary else 'application/json'})
+        key = os.environ.get('FAMILY_GOOGLE_BOOKS_API_KEY', '').strip()
+        if key and not binary and urlparse(url).hostname == 'www.googleapis.com' and urlparse(url).path.startswith('/books/v1/'):
+            req.add_header('X-Goog-Api-Key', key)
         with self.opener.open(req, timeout=12) as response:
             payload = response.read(2_000_001)
         if len(payload) > 2_000_000:
@@ -349,36 +388,146 @@ def plain(value, limit):
     return unescape(re.sub(r'<[^>]+>', '', str(value or '')))[:limit].strip()
 
 
-def fetch_metadata(isbn, client):
-    entry = client.get(f'https://openlibrary.org/api/books?bibkeys=ISBN:{isbn}&format=json&jscmd=data').get('ISBN:' + isbn)
-    if not entry:
-        raise ValueError('No metadata found for this ISBN. You can enter the title and author yourself.')
-    result = dict(title=plain(entry.get('title'), 300) or 'ISBN ' + isbn,
-        authors=', '.join(plain(a.get('name'), 100) for a in entry.get('authors', []))[:500] or 'Unknown author',
-        published=plain(entry.get('publish_date'), 80), pages=entry.get('number_of_pages'),
-        source_url=f'https://openlibrary.org/isbn/{isbn}', summary='', rating=None, rating_count=None)
-    warnings = []
+def positive_integer(value):
+    return value if type(value) is int and 0 < value <= 2_147_483_647 else None
+
+
+def add_rating(result, average, count):
     try:
-        edition = client.get(f'https://openlibrary.org/isbn/{isbn}.json')
-        result['summary'] = plain(edition.get('description'), 1400)
-        work_key = next((w.get('key', '') for w in edition.get('works', []) if re.fullmatch(r'/works/OL\d+W', w.get('key', ''))), None)
-        if work_key:
-            work = client.get('https://openlibrary.org' + work_key + '.json')
-            result['summary'] = result['summary'] or plain(work.get('description'), 1400)
-            ratings = client.get('https://openlibrary.org' + work_key + '/ratings.json').get('summary', {})
-            average, count = ratings.get('average'), ratings.get('count')
-            if average is not None and 0 <= float(average) <= 5 and isinstance(count, int) and count >= 0:
-                result.update(rating=Decimal(str(average)).quantize(Decimal('.01')), rating_count=count)
+        value = Decimal(str(average))
+        if value.is_finite() and 0 <= value <= 5 and positive_integer(count):
+            result.update(rating=value.quantize(Decimal('.01')), rating_count=count)
+    except (ValueError, ArithmeticError):
+        pass
+
+
+def download_cover(result, url, client):
+    if not isinstance(url, str) or not url:
+        return
+    url = 'https://' + url[7:] if url.startswith('http://') else url
+    try:
+        # Check here as well as in the real transport; never follow arbitrary
+        # provider-supplied links to internal addresses or unrelated hosts.
+        if allowed_url(url):
+            result['cover'], result['cover_type'] = client.get(url, binary=True)
     except Exception:
-        warnings.append('Some description or rating details were unavailable.')
-    cover_url = entry.get('cover', {}).get('large') or entry.get('cover', {}).get('medium')
-    if cover_url:
+        pass  # Another provider or a previously saved cover can fill the gap.
+
+
+def fetch_google(isbn, client):
+    payload = client.get('https://www.googleapis.com/books/v1/volumes?' + urlencode(
+        {'q': 'isbn:' + isbn, 'maxResults': 5, 'printType': 'books'}))
+    for item in payload.get('items', [])[:5]:
+        info = item.get('volumeInfo', {})
+        identifiers = set()
+        for entry in info.get('industryIdentifiers', []):
+            try:
+                identifiers.add(isbn_number(entry.get('identifier')))
+            except ValueError:
+                pass
+        if isbn not in identifiers:
+            continue  # Do not silently attach a different edition/search hit.
+        volume_id = item.get('id', '')
+        if not info.get('description') and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', volume_id):
+            try:
+                detail = client.get('https://www.googleapis.com/books/v1/volumes/' + volume_id)
+                if detail.get('id') == volume_id:
+                    # Detail responses sometimes contain fields omitted by search.
+                    info = {**detail.get('volumeInfo', {}), **{k:v for k,v in info.items() if v}}
+            except Exception:
+                pass
+        result = dict(title=plain(info.get('title'), 300),
+            authors=', '.join(plain(a, 100) for a in info.get('authors', []))[:500],
+            summary=plain(info.get('description'), 1400),
+            published=plain(info.get('publishedDate'), 80), pages=positive_integer(info.get('pageCount')),
+            source_url='https://books.google.com/books?' + urlencode({'vid': 'ISBN' + isbn}))
+        add_rating(result, info.get('averageRating'), info.get('ratingsCount'))
+        images = info.get('imageLinks') or {}
+        download_cover(result, next((images[k] for k in ('large','medium','small','thumbnail','smallThumbnail') if images.get(k)), None), client)
+        return {k:v for k,v in result.items() if v is not None and v != ''}
+    return {}
+
+
+def fetch_openlibrary(isbn, client, needed=None):
+    needed = set(needed or ('title','authors','summary','published','pages','rating','cover'))
+    entry, edition = {}, {}
+    try:
+        entry = client.get(f'https://openlibrary.org/api/books?bibkeys=ISBN:{isbn}&format=json&jscmd=data').get('ISBN:' + isbn) or {}
+    except Exception:
+        pass
+    result = dict(title=plain(entry.get('title'), 300),
+        authors=', '.join(plain(a.get('name'), 100) for a in entry.get('authors', []))[:500],
+        published=plain(entry.get('publish_date'), 80), pages=positive_integer(entry.get('number_of_pages')))
+    # The legacy Books endpoint can miss an ISBN that has an edition record.
+    if not entry or needed.intersection({'summary', 'rating'}):
         try:
-            cover_url = 'https://' + cover_url[7:] if cover_url.startswith('http://') else cover_url
-            result['cover'], result['cover_type'] = client.get(cover_url, binary=True)
+            edition = client.get(f'https://openlibrary.org/isbn/{isbn}.json')
+            result['title'] = result['title'] or plain(edition.get('title'), 300)
+            result['published'] = result['published'] or plain(edition.get('publish_date'), 80)
+            result['pages'] = result['pages'] or positive_integer(edition.get('number_of_pages'))
+            result['summary'] = plain(edition.get('description'), 1400)
         except Exception:
-            warnings.append('Cover download unavailable; the saved cover is retained.')
-    return result, ' '.join(warnings) or None
+            pass
+    if not entry and not edition:
+        return {}
+    work_key = next((w.get('key', '') for w in edition.get('works', []) if re.fullmatch(r'/works/OL\d+W', w.get('key', ''))), None)
+    if work_key:
+        if 'summary' in needed and not result.get('summary'):
+            try:
+                result['summary'] = plain(client.get('https://openlibrary.org' + work_key + '.json').get('description'), 1400)
+            except Exception:
+                pass
+        if 'rating' in needed:
+            try:
+                ratings = client.get('https://openlibrary.org' + work_key + '/ratings.json').get('summary', {})
+                add_rating(result, ratings.get('average'), ratings.get('count'))
+            except Exception:
+                pass
+    if 'authors' in needed and not result['authors']:
+        authors = []
+        for author in edition.get('authors', [])[:2]:
+            key = author.get('key', '')
+            if re.fullmatch(r'/authors/OL\d+A', key):
+                try:
+                    authors.append(plain(client.get('https://openlibrary.org' + key + '.json').get('name'), 100))
+                except Exception:
+                    pass
+        result['authors'] = ', '.join(a for a in authors if a)
+    if 'cover' in needed:
+        cover = entry.get('cover') or {}
+        cover_url = cover.get('large') or cover.get('medium')
+        if not cover_url:
+            ids = edition.get('covers') or []
+            if ids and positive_integer(ids[0]):
+                cover_url = f'https://covers.openlibrary.org/b/id/{ids[0]}-L.jpg?default=false'
+        download_cover(result, cover_url, client)
+    result['source_url'] = f'https://openlibrary.org/isbn/{isbn}'
+    return {k:v for k,v in result.items() if v is not None and v != ''}
+
+
+def fetch_metadata(isbn, client):
+    result, sources, warnings = {}, {}, []
+    fields = {'title','authors','summary','published','pages','rating','cover'}
+    try:
+        result = fetch_google(isbn, client)
+        sources = {k:'google' for k in result}
+    except Exception:
+        warnings.append('Google Books unavailable (access/quota); Open Library fallback used.')
+    needed = fields - result.keys()
+    if needed:
+        try:
+            fallback = fetch_openlibrary(isbn, client, needed)
+            for key, value in fallback.items():
+                if key not in result:
+                    result[key], sources[key] = value, 'openlibrary'
+        except Exception:
+            warnings.append('Open Library fallback unavailable.')
+    if not result.get('title') and not result.get('authors') and not result.get('summary'):
+        raise ValueError('No matching ISBN metadata found. Enter details manually or try again later.')
+    if not result.get('summary'):
+        warnings.append('No new description found; saved text is kept. You can edit it manually.')
+    result['_sources'] = sources
+    return result, plain(' '.join(warnings), 180) or None
 
 
 def refresh(engine, fetch=fetch_metadata, now=None):
@@ -400,16 +549,30 @@ def refresh(engine, fetch=fetch_metadata, now=None):
                     db.execute(update(books).where(books.c.id == book_id).values(metadata_state='fetching'))
                 try:
                     values, warning = fetch(isbn, client)
+                    values = dict(values)
+                    sources = values.pop('_sources', {})
+                    # Never erase a saved field with an absent/empty response.
+                    values = {k:v for k,v in values.items() if v is not None and v != ''}
                     values.update(metadata_state='ready', metadata_at=now.isoformat(), metadata_error=warning)
                 except Exception as error:
                     failures += 1
                     logger.warning('Library metadata lookup failed (%s)', type(error).__name__)
                     values = dict(metadata_state='failed', metadata_error='Book lookup failed or ISBN not found. Your saved details are retained; try a manual refresh.', metadata_at=now.isoformat())
+                    sources = {}
                 with engine.begin() as db:
                     lock_account(db, USERS[0])
+                    # Re-read after the HTTP calls so edits/removal during a
+                    # lookup are respected, especially a newly pinned summary.
+                    if not db.execute(select(books.c.id).where(books.c.id == book_id)).first():
+                        continue
+                    saved_sources, manual = metadata_record(db, book_id)
+                    if manual:
+                        values.pop('summary', None)
+                    saved_sources.update({k:v for k,v in sources.items() if k in values})
                     # No resurrection if the book was removed while a lookup ran.
                     result = db.execute(update(books).where(books.c.id == book_id).values(**values))
                     if result.rowcount:
+                        save_metadata_record(db, book_id, saved_sources, manual)
                         bump(db)
         finally:
             if engine.dialect.name == 'postgresql':

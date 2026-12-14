@@ -1,6 +1,6 @@
 """Shared PostgreSQL schema. SQLite is supported only for local tests/development."""
 from sqlalchemy import (create_engine, MetaData, Table, Column, String, Integer,
-                        Numeric, ForeignKey, CheckConstraint, insert, select, Text, LargeBinary)
+                        Numeric, ForeignKey, CheckConstraint, insert, select, Text, LargeBinary, Boolean)
 
 USERS = ("mmtktl", "selisko")
 metadata = MetaData()
@@ -60,6 +60,10 @@ books = Table('library_book', metadata,
     Column('metadata_state', String(16), nullable=False, default='queued'),
     Column('metadata_at', String(32)), Column('requested_at', String(32)),
     Column('metadata_error', String(180)), Column('added_by', String(32), nullable=False))
+book_metadata = Table('library_book_metadata', metadata,
+    Column('book_id', ForeignKey('library_book.id'), primary_key=True),
+    Column('sources', Text, nullable=False, default='{}'),
+    Column('summary_manual', Boolean, nullable=False, default=False))
 
 
 def make_engine(url):

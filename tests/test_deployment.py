@@ -76,6 +76,25 @@ class DeploymentTests(unittest.TestCase):
             policy = next(r for r in self.resources if r['kind'] == 'NetworkPolicy' and r['metadata']['name'] == name)
             self.assertIn('library', str(policy['spec']))
 
+    def test_google_books_key_is_optional_and_only_available_to_library_worker(self):
+        sync = yaml.safe_load((ROOT/'docs/platform/book-metadata-vault-sync.yml').read_text())
+        self.assertEqual(sync['spec']['destination']['name'],'family-book-metadata')
+        self.assertEqual(sync['spec']['destination']['transformation'],dict(excludeRaw=True,includes=['^FAMILY_GOOGLE_BOOKS_API_KEY$']))
+        self.assertNotIn('rolloutRestartTargets',sync['spec'])
+        for resource in self.resources:
+            if resource['kind'] == 'Deployment':
+                containers = resource['spec']['template']['spec']['containers']
+            elif resource['kind'] == 'CronJob':
+                containers = resource['spec']['jobTemplate']['spec']['template']['spec']['containers']
+            else:
+                continue
+            env = {entry['name']:entry for entry in containers[0].get('env',[])}
+            if resource['metadata']['name'] == 'family-library':
+                self.assertEqual(env['FAMILY_GOOGLE_BOOKS_API_KEY']['valueFrom']['secretKeyRef'],
+                    dict(name='family-book-metadata',key='FAMILY_GOOGLE_BOOKS_API_KEY',optional=True))
+            else:
+                self.assertNotIn('FAMILY_GOOGLE_BOOKS_API_KEY',env)
+
     def test_football_refresh_has_worker_egress_and_schedule(self):
         cron = next(r for r in self.resources if r['kind'] == 'CronJob' and r['metadata']['name'] == 'family-football')
         self.assertEqual(cron['spec']['schedule'], '*/5 * * * *')

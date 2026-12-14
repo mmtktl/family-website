@@ -1,11 +1,13 @@
 import json
+import io
 from datetime import datetime, timezone, timedelta
 from unittest.mock import Mock, patch
 import unittest
 from sqlalchemy import select, update
 import test_app
-from storage import books, shelves, bookcases, shelf_placements, library_state, initialize
-from library import isbn_number, refresh, fetch_metadata, allowed_url
+from storage import books, book_metadata, shelves, bookcases, shelf_placements, library_state, initialize
+from library import isbn_number, refresh, fetch_metadata, allowed_url, OpenLibrary, SafeRedirect
+from urllib.request import Request
 
 
 class LibraryTests(unittest.TestCase):
@@ -152,13 +154,140 @@ class LibraryTests(unittest.TestCase):
 
     def test_provider_parses_source_labelled_rating_and_validates_urls(self):
         client=Mock()
-        client.get.side_effect=[{'ISBN:9780140328721':dict(title='Matilda',authors=[dict(name='Roald Dahl')],cover={'large':'https://covers.openlibrary.org/b/id/1-L.jpg'})},
+        client.get.side_effect=[{'items':[]}, {'ISBN:9780140328721':dict(title='Matilda',authors=[dict(name='Roald Dahl')],cover={'large':'https://covers.openlibrary.org/b/id/1-L.jpg'})},
             {'works':[{'key':'/works/OL1W'}]}, {'description':{'value':'<b>A story</b>'}}, {'summary':{'average':4.2,'count':123}}, (b'\xff\xd8\xff','image/jpeg')]
         result,warning=fetch_metadata('9780140328721',client)
         self.assertEqual(result['summary'],'A story')
         self.assertEqual(result['rating_count'],123)
         self.assertIsNone(warning)
+        self.assertEqual(result['_sources']['rating'], 'openlibrary')
         self.assertTrue(allowed_url('https://archive.org/download/cover.jpg'))
         self.assertTrue(allowed_url('https://ia800100.us.archive.org/cover.jpg'))
         for url in ('http://openlibrary.org/x','https://evil.example/x','https://archive.org.evil/x','https://openlibrary.org.evil/x','https://openlibrary.org:8443/x'):
             self.assertFalse(allowed_url(url))
+
+    @staticmethod
+    def google_volume(**changes):
+        info = dict(title='Google title', authors=['Google author'], description='Google description',
+            industryIdentifiers=[dict(type='ISBN_13', identifier='9780140328721')],
+            publishedDate='2020', pageCount=200, averageRating=4.5, ratingsCount=10,
+            imageLinks={'thumbnail':'http://books.google.com/books/content?id=test'})
+        info.update(changes)
+        return dict(id='test-volume', volumeInfo=info)
+
+    def test_google_is_primary_and_complete_data_does_not_call_openlibrary(self):
+        client = Mock()
+        client.get.side_effect = [dict(items=[self.google_volume()]), (b'\xff\xd8\xffimage','image/jpeg')]
+        result, warning = fetch_metadata('9780140328721',client)
+        self.assertEqual(result['summary'],'Google description')
+        self.assertEqual(result['rating_count'],10)
+        self.assertEqual(result['_sources']['summary'],'google')
+        self.assertEqual(result['_sources']['cover'],'google')
+        self.assertIsNone(warning)
+        self.assertEqual(client.get.call_count,2)
+        self.assertTrue(all('openlibrary' not in call.args[0] for call in client.get.call_args_list))
+
+    def test_field_fallback_retains_google_values_and_labels_openlibrary_description(self):
+        client = Mock()
+        client.get.side_effect = [dict(items=[self.google_volume(description='')]),
+            OSError('detail temporarily unavailable'), (b'\xff\xd8\xffimage','image/jpeg'),
+            {'ISBN:9780140328721':dict(title='Different OL title',authors=[dict(name='OL author')])},
+            {'description':'<p>Open Library description</p>'}]
+        result, warning = fetch_metadata('9780140328721',client)
+        self.assertEqual(result['title'],'Google title')
+        self.assertEqual(result['summary'],'Open Library description')
+        self.assertEqual(result['_sources']['summary'],'openlibrary')
+        self.assertEqual(result['_sources']['rating'],'google')
+        self.assertIsNone(warning)
+
+    def test_google_detail_fills_omitted_search_description(self):
+        volume = self.google_volume(description='')
+        client = Mock()
+        client.get.side_effect = [dict(items=[volume]),
+            dict(id=volume['id'], volumeInfo={'description':'<b>Full detail description</b>'}),
+            (b'\xff\xd8\xffimage','image/jpeg')]
+        result, _ = fetch_metadata('9780140328721',client)
+        self.assertEqual(result['summary'],'Full detail description')
+        self.assertEqual(result['_sources']['summary'],'google')
+        self.assertEqual(client.get.call_count,3)
+
+    def test_google_wrong_isbn_is_ignored_and_openlibrary_edition_can_fill_legacy_miss(self):
+        wrong = self.google_volume(industryIdentifiers=[dict(identifier='9780547928227')])
+        client = Mock()
+        client.get.side_effect = [dict(items=[wrong]), {},
+            dict(title='Edition found',description='Edition description',authors=[dict(key='/authors/OL1A')]),
+            dict(name='Edition author')]
+        result, _ = fetch_metadata('9780140328721',client)
+        self.assertEqual(result['title'],'Edition found')
+        self.assertEqual(result['authors'],'Edition author')
+        self.assertEqual(result['_sources']['summary'],'openlibrary')
+
+    def test_google_access_failure_still_uses_openlibrary(self):
+        client = Mock()
+        client.get.side_effect = [OSError('quota'),
+            {'ISBN:9780140328721':dict(title='Fallback title')},dict(description='Fallback description')]
+        result, warning = fetch_metadata('9780140328721',client)
+        self.assertEqual(result['title'],'Fallback title')
+        self.assertIn('Google Books unavailable',warning)
+
+    def test_empty_refresh_values_preserve_fields_and_their_sources(self):
+        id = self.book(self.shelf())
+        old = dict(title='Saved title', authors='Saved author', summary='Saved description',
+            rating=4.1,rating_count=12,cover=b'\xff\xd8\xffimage',cover_type='image/jpeg',
+            _sources={'summary':'google','rating':'google','cover':'google'})
+        refresh(self.engine,Mock(return_value=(old,None)))
+        with self.engine.begin() as db:
+            db.execute(update(books).values(metadata_state='queued'))
+        refresh(self.engine,Mock(return_value=(dict(title='Updated title',summary='',rating=None,rating_count=None,cover=None,cover_type=''),None)))
+        row = self.rows(books)[0]
+        self.assertEqual(row['summary'],'Saved description')
+        self.assertEqual(row['rating_count'],12)
+        self.assertEqual(row['cover'],old['cover'])
+        self.assertEqual(json.loads(self.rows(book_metadata)[0]['sources'])['rating'],'google')
+        page = self.get('/library').text
+        self.assertIn('12 Google Books ratings',page)
+        self.assertIn('Description: Google Books',page)
+
+    def test_manual_description_is_protected_during_lookup_then_can_be_unlocked(self):
+        id = self.book(self.shelf())
+        def fetching(_isbn,_client):
+            self.assertEqual(self.change(id,'edit', title='My book',authors='An author',
+                summary='<script>My own description</script>', notes='Keep my notes').status_code,303)
+            return dict(title='Provider title',summary='Provider description',_sources={'summary':'google'}),None
+        refresh(self.engine,fetching)
+        self.assertEqual(self.rows(books)[0]['summary'],'<script>My own description</script>')
+        self.assertTrue(self.rows(book_metadata)[0]['summary_manual'])
+        self.assertIn('Description: Your description',self.get('/library').text)
+        self.assertIn('&lt;script&gt;My own description',self.get('/library').text)
+        self.change(id,'edit',title='Provider title',summary='<script>My own description</script>',notes='Keep my notes')
+        self.assertFalse(self.rows(book_metadata)[0]['summary_manual'])
+        with self.engine.begin() as db:
+            db.execute(update(books).values(metadata_state='queued'))
+        refresh(self.engine,Mock(return_value=(dict(summary='New provider description',_sources={'summary':'google'}),None)))
+        self.assertEqual(self.rows(books)[0]['summary'],'New provider description')
+        self.assertEqual(self.rows(books)[0]['notes'],'Keep my notes')
+        self.assertEqual(self.change(id,'delete',confirm='yes').status_code,303)
+        self.assertEqual(self.rows(book_metadata),[])
+
+    def test_google_key_is_only_sent_to_books_api_and_not_forwarded_on_redirect(self):
+        client = OpenLibrary()
+        client.opener = Mock()
+        client.opener.open.side_effect = lambda *a,**k: io.BytesIO(b'{}')
+        with patch.dict('os.environ',{'FAMILY_GOOGLE_BOOKS_API_KEY':'test-only-key'}), patch('library.time.sleep'):
+            client.get('https://www.googleapis.com/books/v1/volumes?q=isbn:9780140328721')
+            google_request = client.opener.open.call_args.args[0]
+            self.assertEqual(google_request.get_header('X-goog-api-key'),'test-only-key')
+            self.assertNotIn('test-only-key',google_request.full_url)
+            client.get('https://openlibrary.org/isbn/9780140328721.json')
+            self.assertIsNone(client.opener.open.call_args.args[0].get_header('X-goog-api-key'))
+        redirected = SafeRedirect().redirect_request(google_request,None,302,'',{},'https://books.google.com/cover.jpg')
+        self.assertIsNone(redirected.get_header('X-goog-api-key'))
+
+    def test_metadata_schema_addition_preserves_existing_book(self):
+        id = self.book(self.shelf())
+        book_metadata.drop(self.engine)
+        initialize(self.engine)
+        initialize(self.engine)
+        self.assertEqual(self.rows(books)[0]['id'],id)
+        self.assertEqual(self.rows(book_metadata),[])
+        self.assertEqual(self.get('/library').status_code,200)

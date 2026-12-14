@@ -164,6 +164,14 @@ spec:
                 - name: FAMILY_DATABASE_URL
                   valueFrom:
                     secretKeyRef: {name: family-database, key: FAMILY_DATABASE_URL}
+{% if worker == 'library' %}
+                - name: FAMILY_GOOGLE_BOOKS_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: family-book-metadata
+                      key: FAMILY_GOOGLE_BOOKS_API_KEY
+                      optional: true
+{% endif %}
               resources:
                 requests: {cpu: 50m, memory: 128Mi}
                 limits: {cpu: 500m, memory: 256Mi}
