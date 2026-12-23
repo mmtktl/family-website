@@ -120,7 +120,7 @@ spec:
     termination: edge
     insecureEdgeTerminationPolicy: Redirect
 ---
-{% for worker, command, schedule in [('prices', 'refresh-prices', family_quote_schedule), ('football', 'refresh-football', family_football_schedule)] %}
+{% for worker, command, schedule in [('prices', 'refresh-prices', family_quote_schedule), ('football', 'refresh-football', family_football_schedule), ('library', 'refresh-library', family_library_schedule)] %}
 apiVersion: batch/v1
 kind: CronJob
 metadata:

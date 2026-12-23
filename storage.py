@@ -1,6 +1,6 @@
 """Shared PostgreSQL schema. SQLite is supported only for local tests/development."""
 from sqlalchemy import (create_engine, MetaData, Table, Column, String, Integer,
-                        Numeric, ForeignKey, CheckConstraint, insert, select, Text)
+                        Numeric, ForeignKey, CheckConstraint, insert, select, Text, LargeBinary, Boolean)
 
 USERS = ("mmtktl", "selisko")
 metadata = MetaData()
@@ -40,6 +40,34 @@ shopping_list = Table('shopping_list', metadata,
     Column('id', Integer, primary_key=True),
     Column('markdown', Text, nullable=False, default=''),
     Column('revision', Integer, nullable=False, default=1))
+library_state = Table('library_state', metadata,
+    Column('id', Integer, primary_key=True), Column('revision', Integer, nullable=False))
+shelves = Table('library_shelf', metadata,
+    Column('id', String(36), primary_key=True), Column('name', String(80), nullable=False),
+    Column('position', Integer, nullable=False))
+bookcases = Table('library_bookcase', metadata,
+    Column('id', String(36), primary_key=True), Column('name', String(80), nullable=False),
+    Column('position', Integer, nullable=False))
+shelf_placements = Table('library_shelf_placement', metadata,
+    Column('shelf_id', ForeignKey('library_shelf.id'), primary_key=True),
+    Column('bookcase_id', ForeignKey('library_bookcase.id'), nullable=False))
+books = Table('library_book', metadata,
+    Column('id', String(36), primary_key=True),
+    Column('shelf_id', ForeignKey('library_shelf.id'), nullable=False),
+    Column('position', Integer, nullable=False), Column('isbn', String(13), nullable=False),
+    Column('title', String(300), nullable=False), Column('authors', String(500), nullable=False),
+    Column('summary', Text, nullable=False, default=''), Column('published', String(80)),
+    Column('pages', Integer), Column('rating', Numeric(4, 2)), Column('rating_count', Integer),
+    Column('source_url', String(160)), Column('notes', String(1000), nullable=False, default=''),
+    Column('reading_status', String(16), nullable=False, default='to-read'),
+    Column('cover', LargeBinary), Column('cover_type', String(24)),
+    Column('metadata_state', String(16), nullable=False, default='queued'),
+    Column('metadata_at', String(32)), Column('requested_at', String(32)),
+    Column('metadata_error', String(180)), Column('added_by', String(32), nullable=False))
+book_metadata = Table('library_book_metadata', metadata,
+    Column('book_id', ForeignKey('library_book.id'), primary_key=True),
+    Column('sources', Text, nullable=False, default='{}'),
+    Column('summary_manual', Boolean, nullable=False, default=False))
 
 
 def make_engine(url):
@@ -57,6 +85,16 @@ def initialize(engine):
     with engine.begin() as db:
         if not db.execute(select(shopping_list.c.id).where(shopping_list.c.id == 1)).first():
             db.execute(insert(shopping_list).values(id=1, markdown='', revision=1))
+        # Additive upgrade: retain every existing shelf and its book order.
+        first_case = db.execute(select(bookcases.c.id).order_by(bookcases.c.position, bookcases.c.id)).scalar()
+        if first_case is None:
+            first_case = '00000000-0000-0000-0000-000000000001'
+            db.execute(insert(bookcases).values(id=first_case, name='Our bookcase', position=0))
+        unplaced = db.execute(select(shelves.c.id).where(~shelves.c.id.in_(select(shelf_placements.c.shelf_id)))).scalars().all()
+        for shelf_id in unplaced:
+            db.execute(insert(shelf_placements).values(shelf_id=shelf_id, bookcase_id=first_case))
+        if not db.execute(select(library_state.c.id).where(library_state.c.id == 1)).first():
+            db.execute(insert(library_state).values(id=1, revision=1))
         if not db.execute(select(football_refresh.c.id).where(football_refresh.c.id == 1)).first():
             db.execute(insert(football_refresh).values(id=1, state='idle'))
         existing = set(db.execute(select(accounts.c.username)).scalars())

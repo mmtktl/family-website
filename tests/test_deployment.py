@@ -67,7 +67,21 @@ class DeploymentTests(unittest.TestCase):
             self.assertIn('shopping.py', copied)
             self.assertNotIn('list.md', copied)
             self.assertNotIn('Unknown.jpeg', copied)
-            self.assertTrue(all(name in {"Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py", "football.py", "shopping.py"} or name.startswith(("templates/", "static/")) for name in copied))
+            self.assertIn('library.py', copied)
+            self.assertTrue(all(name in {"Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py", "football.py", "library.py", "shopping.py"} or name.startswith(("templates/", "static/")) for name in copied))
+
+    def test_library_worker_has_separate_egress_and_database_ingress(self):
+        cron = next(r for r in self.resources if r['kind'] == 'CronJob' and r['metadata']['name'] == 'family-library')
+        self.assertIn('refresh-library', cron['spec']['jobTemplate']['spec']['template']['spec']['containers'][0]['command'])
+        self.assertEqual(cron['spec']['concurrencyPolicy'], 'Forbid')
+        for name in ('family-library', 'family-library-database'):
+            policy = next(r for r in self.resources if r['kind'] == 'NetworkPolicy' and r['metadata']['name'] == name)
+            self.assertIn('library', str(policy['spec']))
+
+    def test_google_collection_secret_is_not_in_application_workloads(self):
+        for resource in self.resources:
+            self.assertNotIn('FAMILY_GOOGLE_BOOKS_API_KEY',str(resource))
+            self.assertNotIn('family-book-metadata',str(resource))
 
     def test_football_refresh_has_worker_egress_and_schedule(self):
         cron = next(r for r in self.resources if r['kind'] == 'CronJob' and r['metadata']['name'] == 'family-football')

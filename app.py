@@ -37,12 +37,14 @@ def create_app(test_config=None):
         SESSION_COOKIE_SAMESITE="Lax",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
         SESSION_REFRESH_EACH_REQUEST=False,
-        MAX_CONTENT_LENGTH=4096,
+        MAX_CONTENT_LENGTH=65536,
     )
     if test_config:
         app.config.update(test_config)
     from shopping import bp as shopping_bp
     app.register_blueprint(shopping_bp)
+    from library import bp as library_bp
+    app.register_blueprint(library_bp)
     users = json.loads(app.config["USERS_JSON"])
     if (len(app.config["SECRET_KEY"]) < 32 or not isinstance(users, dict)
             or set(users) != set(USERS)
@@ -91,11 +93,13 @@ def create_app(test_config=None):
             raise request.routing_exception
         if request.blueprint == 'shopping':
             # URL-encoded Unicode Markdown can be much larger than its text.
-            # Keep the existing 4 KiB limit for all other pages.
+            # Library keeps 64 KiB for ordering/notes; other pages keep 4 KiB.
             request.max_content_length = 262144
+        elif request.blueprint != 'library' and (request.content_length or 0) > 4096:
+            abort(413)
         if request.method == "POST":
             expected = session.get("csrf", "")
-            supplied = request.form.get("csrf_token", "")
+            supplied = request.headers.get('X-CSRF-Token', '') if request.endpoint == 'library.reorder' else request.form.get("csrf_token", "")
             if not expected or not hmac.compare_digest(expected, supplied):
                 abort(400, "Your form expired. Reload the page and try again.")
         if request.endpoint not in {"login", "health", "live", "static"} and session.get("username") not in users:
@@ -108,7 +112,7 @@ def create_app(test_config=None):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
-        script_source = "'self'" if request.blueprint == 'shopping' or request.endpoint in {'football_page', 'football'} else "'none'"
+        script_source = "'self'" if request.blueprint == 'shopping' or request.endpoint in {'football_page', 'football', 'library.index'} else "'none'"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; style-src 'self'; img-src 'self' data: https://a.espncdn.com; "
             f"script-src {script_source}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
@@ -291,6 +295,14 @@ def create_app(test_config=None):
     def init_db():
         initialize(engine)
         click.echo("Database schema initialized.")
+
+    @app.cli.command('refresh-library')
+    def refresh_library():
+        from library import refresh
+        failures = refresh(engine)
+        if failures:
+            raise click.ClickException(f'{failures} book lookups failed; saved details retained.')
+        click.echo('Queued book lookups processed. No ready books were polled.')
 
     @app.cli.command("refresh-prices")
     def refresh_prices():

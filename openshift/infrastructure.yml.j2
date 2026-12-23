@@ -88,7 +88,7 @@ spec:
         - protocol: TCP
           port: 53
 ---
-{% for worker in ['prices', 'football'] %}
+{% for worker in ['prices', 'football', 'library'] %}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -123,10 +123,11 @@ spec:
           port: 443
 ---
 {% endfor %}
+{% for worker in ['football', 'library'] %}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: family-football-database
+  name: family-{{ worker }}-database
   namespace: {{ family_namespace }}
 spec:
   podSelector:
@@ -137,7 +138,11 @@ spec:
     - from:
         - podSelector:
             matchLabels:
-              family.thekutlu.de/component: football
+              family.thekutlu.de/component: {{ worker }}
       ports:
         - protocol: TCP
           port: 5432
+{% if not loop.last %}
+---
+{% endif %}
+{% endfor %}

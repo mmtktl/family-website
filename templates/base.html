@@ -18,6 +18,7 @@
         <a class="nav-link {{ 'selected' if active == 'home' }}" {% if active == 'home' %}aria-current="page"{% endif %} href="{{ url_for('home') }}"><span aria-hidden="true">⌂</span> Home</a>
         <a class="nav-link {{ 'selected' if active == 'savings' }}" {% if active == 'savings' %}aria-current="page"{% endif %} href="{{ url_for('savings') }}"><span aria-hidden="true">↗</span> Savings</a>
         <a class="nav-link {{ 'selected' if active == 'football' }}" {% if active == 'football' %}aria-current="page"{% endif %} href="{{ url_for('football') }}"><span aria-hidden="true">⚽</span> Football</a>
+        <a class="nav-link {{ 'selected' if active == 'library' }}" {% if active == 'library' %}aria-current="page"{% endif %} href="{{ url_for('library.index') }}"><span aria-hidden="true">▤</span> Library</a>
         <a class="nav-link {{ 'selected' if active == 'shopping' }}" {% if active == 'shopping' %}aria-current="page"{% endif %} href="{{ url_for('shopping.index') }}"><span aria-hidden="true">☷</span> Shopping list</a>
       </nav>
       <div class="sidebar-bottom"><span class="avatar" aria-hidden="true">F</span><div><strong>{{ session.username }}</strong><small>Just for us</small></div>

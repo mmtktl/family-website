@@ -3,7 +3,7 @@ import unittest
 from sqlalchemy import select
 
 import test_app
-from storage import initialize, shopping_list
+from storage import initialize, shopping_list, books, shelves, library_state
 from shopping import parse, MAX_LENGTH, MAX_ITEMS
 
 SAMPLE = '''## Et, tavuk ve deniz ürünleri
@@ -124,9 +124,10 @@ class ShoppingTests(unittest.TestCase):
         self.assertNotIn('href="javascript:',page)
 
     def test_unicode_paste_exceeding_old_body_limit_is_supported(self):
-        markdown = '\n'.join('- [ ] ' + 'ş' * 100 for _ in range(25))
+        # URL-encoded body exceeds Library's 64 KiB limit as well as 4 KiB.
+        markdown = '\n'.join('- [ ] ' + 'ş' * 100 for _ in range(120))
         self.assertEqual(self.change('append',markdown=markdown).status_code,303)
-        self.assertEqual(len(parse(self.state()['markdown'])[0]['items']),25)
+        self.assertEqual(len(parse(self.state()['markdown'])[0]['items']),120)
 
     def test_invalid_empty_oversized_and_too_many_items_keep_saved_list(self):
         self.change('append',markdown='- Milk')
@@ -143,3 +144,35 @@ class ShoppingTests(unittest.TestCase):
         initialize(self.app.extensions['database'])
         initialize(self.app.extensions['database'])
         self.assertEqual(self.state(),saved)
+
+    def test_library_forms_and_json_reorder_work_alongside_shopping(self):
+        token = self.csrf('/library')
+        self.assertEqual(self.post('/library/shelves',dict(csrf_token=token,name='Kitchen books')).status_code,303)
+        engine = self.app.extensions['database']
+        with engine.connect() as db:
+            shelf = db.execute(select(shelves.c.id)).scalar_one()
+        self.assertEqual(self.post('/library/books',dict(csrf_token=token,shelf_id=shelf,isbn='9780140328721')).status_code,303)
+        with engine.connect() as db:
+            book = db.execute(select(books.c.id)).scalar_one()
+            version = db.execute(select(library_state.c.revision)).scalar_one()
+        self.assertEqual(self.post(f'/library/books/{book}/edit',dict(csrf_token=token,revision=version,
+            title='A kitchen book',authors='An author',notes='ş'*900,reading_status='reading')).status_code,303)
+        with engine.connect() as db:
+            version = db.execute(select(library_state.c.revision)).scalar_one()
+        response = self.client.post('/library/order',json=dict(revision=version,shelves=[dict(id=shelf,books=[book])]),
+            headers={'X-CSRF-Token':token},base_url='https://localhost')
+        self.assertEqual(response.status_code,200)
+        self.change('append',markdown='- Tomatoes')
+        initialize(engine)
+        with engine.connect() as db:
+            self.assertEqual(db.execute(select(books.c.notes)).scalar_one(),'ş'*900)
+        self.assertEqual(self.state()['markdown'],'- Tomatoes')
+
+    def test_both_pages_keep_navigation_scripts_and_other_pages_keep_small_body_limit(self):
+        for path in ('/shopping','/library'):
+            page = self.get(path)
+            self.assertIn('href="/shopping"',page.text)
+            self.assertIn('href="/library"',page.text)
+            self.assertIn("script-src 'self'",page.headers['Content-Security-Policy'])
+        self.assertIn("script-src 'none'",self.get('/').headers['Content-Security-Policy'])
+        self.assertEqual(self.post('/login',dict(csrf_token=self.csrf(),username='mmtktl',password='x'*5000)).status_code,413)
