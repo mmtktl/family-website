@@ -36,6 +36,10 @@ football_refresh = Table('football_refresh', metadata,
     Column('id', Integer, primary_key=True), Column('state', String(16), nullable=False),
     Column('requested_at', String(32)), Column('requested_by', String(32)),
     Column('finished_at', String(32)))
+shopping_list = Table('shopping_list', metadata,
+    Column('id', Integer, primary_key=True),
+    Column('markdown', Text, nullable=False, default=''),
+    Column('revision', Integer, nullable=False, default=1))
 
 
 def make_engine(url):
@@ -51,6 +55,8 @@ def initialize(engine):
     # Additive first schema only; future schema changes need versioned migrations.
     metadata.create_all(engine)
     with engine.begin() as db:
+        if not db.execute(select(shopping_list.c.id).where(shopping_list.c.id == 1)).first():
+            db.execute(insert(shopping_list).values(id=1, markdown='', revision=1))
         if not db.execute(select(football_refresh.c.id).where(football_refresh.c.id == 1)).first():
             db.execute(insert(football_refresh).values(id=1, state='idle'))
         existing = set(db.execute(select(accounts.c.username)).scalars())

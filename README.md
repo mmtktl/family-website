@@ -2,9 +2,13 @@
 
 Private Flask website for **mmtktl** and **selisko**, deployed on OpenShift through
 AAP 2.6. Password hashes and database credentials come from HashiCorp Vault via
-Vault Secrets Operator. PostgreSQL stores task history, trades and cached prices.
+Vault Secrets Operator. PostgreSQL stores task history, trades, cached prices and
+the shared shopping list.
 
 - **Home:** the landing page, followed by Savings in navigation. The Daily tasks page has been retired; historical task records remain stored.
+- **Shopping list:** paste Markdown category headings and checkboxes, append more
+  items, check purchases off, and clear the whole list with one button. Both users
+  share the same saved list; check-offs survive reloads and restarts.
 - **Football:** Today, Games and Table pages for the Turkish Süper Lig, Premier
   League, La Liga, Bundesliga, UEFA Champions League and UEFA Europa League.
   Games defaults to Beşiktaş, with a team selector, next three fixtures, last match
@@ -95,6 +99,39 @@ Keep one web replica and one Gunicorn worker: the five-attempts/minute login
 limiter is process-local. Configure an ingress-level limiter before scaling.
 Trades use database transactions and per-owner row locks to prevent concurrent
 overselling. Edit forms also reject stale revisions.
+
+## Shopping list
+
+Open **Shopping list** in the navigation (`/shopping`). Paste a list such as:
+
+```markdown
+## Fruit & vegetables
+- [ ] Tomatoes
+- [ ] Apples
+
+## Dairy
+- [x] Milk
+```
+
+Click **Add to list** to start, or **Append to list** to keep existing items and
+add more. Repeated category headings appear together. Plain bullets, numbered
+lists, one item per line and Markdown code fences around a pasted list are also
+accepted. Bare appended items go into **Other items**. Unicode text is preserved;
+unsupported inline Markdown, links and HTML remain escaped, literal text.
+
+Tap an item to mark it bought or still needed. With JavaScript, the checkbox and
+counts update without reloading; ordinary form submission works without it.
+**Clear list** empties the shared list in one click, without a confirmation step.
+Login and CSRF protection apply to every change. An older tab cannot clear or
+overwrite newer changes; a conflict shows the latest list and keeps pasted text
+so it can be submitted again.
+
+Lists are limited to 500 items and 20,000 characters, saved in the additive
+`shopping_list` table alongside a revision number. Include it in normal PostgreSQL
+backups. Deploy through the existing AAP job so `init-db` creates and initializes
+the table before rollout. No additional Vault secrets, dependencies, background
+jobs or external data collection are needed. The list starts empty; reference
+shopping data is not seeded into the application.
 
 ## Limits
 
