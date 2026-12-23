@@ -179,9 +179,60 @@ the timezone then travels with football links/forms and a session cookie. It is
 rechecked on page load and when the tab becomes visible after travel/OS changes.
 Kickoff times, dates, Today grouping and data timestamps all use that zone. The
 polling schedule stays in Europe/Berlin regardless of where a user is travelling.
-Football pages permit only same-origin scripts; other pages still block scripts.
+Football and Library permit only same-origin scripts; other pages block scripts.
 
 The temporary reference image is not used by the app and is excluded from its
 allowlisted OpenShift build context; it can be removed after development.
+
+## Library
+
+Library is a shared collection for both family users. Create named bookcases
+side by side, with stacked shelves inside each wooden frame. A new bookcase
+starts with three shelves; add or rename shelves as the collection grows.
+Choose Compact, Standard or Wide bookcases, and scroll the library wall sideways
+on smaller screens. The width preference stays in that browser; bookcase order
+and shelf placement are shared and saved in the database.
+
+Books stand spine-out, with titles and authors on their bindings. Add books by
+ISBN-10/ISBN-13 and arrange them in your own left-to-right order. Drag the grip
+beneath a spine with a mouse or touchscreen, including between bookcases.
+Desktop hover reveals the cached cover, introduction and rating. Tap/click a
+spine for the cover, full details, notes and reading status.
+Each book also has explicit shelf/position controls
+for keyboard use. Empty shelves can be removed; books require confirmation before
+removal. Concurrent changes produce a reload warning instead of overwriting
+another user's arrangement. Bookcase management includes rename, move left/right,
+and removal when all its shelves are empty. Existing shelves are placed into
+the first bookcase on upgrade without changing their books or saved order.
+
+Open Library supplies book details, descriptions, covers and community ratings.
+There is no Google Books collection or API key requirement. Missing fields never
+erase existing saved values on refresh. Existing cached values from a previously
+deployed provider remain readable and labelled as saved data; subsequent lookups
+use only Open Library and its Internet Archive cover storage.
+
+Edit a book's description under **Edit details & reading notes**. Changes protect
+your description from provider refreshes; uncheck **Keep this description during
+metadata refresh** and save without changing the text to allow replacement again.
+Reading notes always remain yours. Goodreads remains an ISBN search link, not a
+metadata provider. Some books have no available description or community rating.
+
+Lookups happen **only on addition or Refresh book information**. A separate
+`family-library` CronJob checks the queue every five minutes, processing up to
+five books per run. Idle checks make no provider requests. Completed/failed books
+are never automatically re-polled; a manual request has a five-minute per-book
+cooldown. Reload the page after the worker finishes. Browsing, hovering, dragging
+and opening dialogs do not contact metadata providers. Covers and metadata are
+saved in PostgreSQL, alongside shelves and notes. HTTPS requests are bounded and
+spaced at least 1.05 seconds apart, including the official Internet Archive cover
+redirects. Some editions have no summary, cover or community rating.
+
+The normal AAP deployment creates the additive library tables, deploys the new
+worker and applies its dedicated egress/database ingress policies. No metadata
+API keys or new Python dependencies are required.
+If a separate infrastructure repo
+restricts database clients, add the `library` component alongside `web`, `prices`
+and `football`; include the new tables and cached covers in PostgreSQL backups.
+See the [platform guide](docs/platform-setup.md#library-deployment).
 
 [Detailed infrastructure and operations guide](docs/platform-setup.md)
