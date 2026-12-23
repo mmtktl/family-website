@@ -41,6 +41,8 @@ def create_app(test_config=None):
     )
     if test_config:
         app.config.update(test_config)
+    from shopping import bp as shopping_bp
+    app.register_blueprint(shopping_bp)
     from library import bp as library_bp
     app.register_blueprint(library_bp)
     users = json.loads(app.config["USERS_JSON"])
@@ -89,7 +91,11 @@ def create_app(test_config=None):
         # with a login redirect when no safe URL adapter could be constructed.
         if request.routing_exception is not None:
             raise request.routing_exception
-        if request.blueprint != 'library' and (request.content_length or 0) > 4096:
+        if request.blueprint == 'shopping':
+            # URL-encoded Unicode Markdown can be much larger than its text.
+            # Library keeps 64 KiB for ordering/notes; other pages keep 4 KiB.
+            request.max_content_length = 262144
+        elif request.blueprint != 'library' and (request.content_length or 0) > 4096:
             abort(413)
         if request.method == "POST":
             expected = session.get("csrf", "")
@@ -106,7 +112,7 @@ def create_app(test_config=None):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
-        script_source = "'self'" if request.endpoint in {'football_page', 'football', 'library.index'} else "'none'"
+        script_source = "'self'" if request.blueprint == 'shopping' or request.endpoint in {'football_page', 'football', 'library.index'} else "'none'"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; style-src 'self'; img-src 'self' data: https://a.espncdn.com; "
             f"script-src {script_source}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"

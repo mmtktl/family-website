@@ -64,9 +64,11 @@ class DeploymentTests(unittest.TestCase):
             self.assertNotIn("deploy.yml", copied)
             self.assertNotIn("config.yml", copied)
             self.assertIn('football.py', copied)
+            self.assertIn('shopping.py', copied)
+            self.assertNotIn('list.md', copied)
             self.assertNotIn('Unknown.jpeg', copied)
             self.assertIn('library.py', copied)
-            self.assertTrue(all(name in {"Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py", "football.py", "library.py"} or name.startswith(("templates/", "static/")) for name in copied))
+            self.assertTrue(all(name in {"Dockerfile", "requirements.txt", "app.py", "storage.py", "portfolio.py", "prices.py", "football.py", "library.py", "shopping.py"} or name.startswith(("templates/", "static/")) for name in copied))
 
     def test_library_worker_has_separate_egress_and_database_ingress(self):
         cron = next(r for r in self.resources if r['kind'] == 'CronJob' and r['metadata']['name'] == 'family-library')

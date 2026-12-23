@@ -1,0 +1,57 @@
+{% extends 'base.html' %}
+{% block title %}Shopping list · Our family{% endblock %}
+{% block scripts %}
+<link rel="stylesheet" href="{{ url_for('static', filename='shopping.css') }}">
+<script src="{{ url_for('static', filename='shopping.js') }}" defer></script>
+{% endblock %}
+{% macro fields() %}
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="revision" value="{{ revision }}">
+{% endmacro %}
+{% block content %}
+<div class="shopping-page" data-shopping>
+  <header class="shopping-heading">
+    <div><p class="eyebrow">A LITTLE PLANNING, LESS FORGETTING</p><h1>Our shopping list<span>.</span></h1><p>From the kitchen to the basket. One list for both of us.</p></div>
+    <form method="post" action="{{ url_for('shopping.clear') }}">{{ fields() }}<button class="shopping-clear" {% if not total %}disabled{% endif %}>Clear list</button></form>
+  </header>
+  {% if error %}<p class="shopping-error" role="alert">{{ error }}</p>{% endif %}
+  <div class="shopping-summary">
+    <div class="shopping-stat"><strong data-remaining>{{ total - checked }}</strong><span>left to pick up</span></div>
+    <div class="shopping-stat"><strong data-completed>{{ checked }}</strong><span>in the basket</span></div>
+    <div class="shopping-progress"><label for="shopping-progress">Shopping progress <span data-progress-label>{{ checked }} / {{ total }}</span></label><progress id="shopping-progress" value="{{ checked }}" max="{{ total or 1 }}">{{ checked }} of {{ total }}</progress></div>
+  </div>
+  <div class="shopping-layout">
+    <div class="shopping-list-area">
+      <div class="shopping-list-heading"><h2>On the list</h2><span>Shared with both accounts</span></div>
+      <p class="shopping-save-status" id="shopping-status" role="status" aria-live="polite">{% if total and checked == total %}Everything is in the basket. Happy cooking!{% elif total %}Tap an item as you pick it up. Your changes are saved.{% else %}Your next shopping trip starts here.{% endif %}</p>
+      {% for section in sections %}
+      <section class="shopping-category" aria-labelledby="category-{{ loop.index }}">
+        <header><span class="category-number" aria-hidden="true">{{ '%02d'|format(loop.index) }}</span><h3 id="category-{{ loop.index }}">{{ section.title }}</h3><span data-section-count>{{ section['items']|selectattr('checked')|list|length }} / {{ section['items']|length }}</span></header>
+        <ul class="shopping-items">
+          {% for item in section['items'] %}
+          <li><form method="post" action="{{ url_for('shopping.toggle') }}" data-shopping-toggle class="shopping-item {{ 'is-checked' if item.checked }}">
+            {{ fields() }}<input type="hidden" name="line" value="{{ item.line }}">
+            <button type="submit" class="shopping-toggle" role="checkbox" aria-checked="{{ 'true' if item.checked else 'false' }}" aria-label="{{ 'Mark as still needed: ' if item.checked else 'Mark as bought: ' }}{{ item.text }}" data-label="{{ item.text }}"><span class="shopping-box" aria-hidden="true">✓</span><span class="shopping-item-text">{{ item.text }}</span></button>
+          </form></li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% else %}
+      <section class="shopping-empty"><span aria-hidden="true">☷</span><h3>A fresh start for the fridge.</h3><p>Paste your Markdown list and we’ll turn the headings<br>and checkboxes into a list you can shop with.</p><a href="#shopping-markdown">Add your first items <span aria-hidden="true">↗</span></a></section>
+      {% endfor %}
+    </div>
+    <aside class="shopping-composer" aria-labelledby="paste-heading">
+      <p class="eyebrow">PASTE. ADD. PICK UP.</p><h2 id="paste-heading">{{ 'A few more things?' if total else 'What do we need?' }}</h2>
+      <p>Paste a Markdown list below. New items are added to the list, keeping everything already here.</p>
+      <form method="post" action="{{ url_for('shopping.append') }}">
+        {{ fields() }}
+        <label for="shopping-markdown">Your list in Markdown</label>
+        <textarea id="shopping-markdown" name="markdown" rows="12" maxlength="20000" required placeholder="## Fruit &amp; vegetables&#10;- [ ] Tomatoes&#10;- [ ] Apples&#10;&#10;## Dairy&#10;- [ ] Milk">{{ draft }}</textarea>
+        <button class="button">{{ 'Append to list' if total else 'Add to list' }} <span aria-hidden="true">＋</span></button>
+      </form>
+      <details class="shopping-help"><summary>Which formats can I paste?</summary><p>Use <code>## Category</code> headings and <code>- [ ] Item</code> checkboxes. Checked items (<code>- [x]</code>), ordinary bullet lists, numbered lists, and one item per line work too. Repeated category headings appear together.</p><p>Up to 500 items and 20,000 characters in the shared list. Links, HTML and other inline formatting are displayed as text.</p></details>
+      <div class="shopping-tip"><span aria-hidden="true">✦</span><p>All done shopping? <strong>Clear list</strong> empties it in one click, ready for the next trip.</p></div>
+    </aside>
+  </div>
+</div>
+{% endblock %}

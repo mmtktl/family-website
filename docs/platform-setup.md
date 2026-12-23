@@ -204,6 +204,14 @@ The initial schema is additive and idempotent. Future changes to existing table
 columns require explicit versioned migrations before deployment; `create_all`
 is not a general schema upgrade engine. Serialize deployments of this project.
 
+The Shopping list feature adds a single `shopping_list` table, initialized by the
+same `init-db` Job. It stores the shared Markdown, checked state and revision for
+both accounts. Include it in PostgreSQL backups. No new Vault secrets, network
+policies, workers or AAP credentials are needed. The allowlisted image build
+includes the shopping module and static assets; example shopping data is excluded.
+After deploying, check paste, append, check-off persistence and one-button clear
+from both accounts. A stale browser tab must reject clearing a newer list.
+
 ## 6. Preserve the old SQLite task history
 
 Savings data starts empty. Existing daily tasks can be imported, but **do not
